@@ -1,0 +1,4 @@
+  herdr w1:p1 claude (pid 1000001): adopted
+  herdr w1:p2 claude (pid 1000002): skipped, the agent is busy
+  herdr w1:p3 claude (pid 1000003): skipped, may have unsent text
+  tmux %3 claude (pid 1000004): adopted

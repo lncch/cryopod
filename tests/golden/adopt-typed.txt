@@ -1,0 +1,3 @@
+pane run w1:p1  <CRYOPOD> run claude --resume S1
+send-keys -t %3 -l  <CRYOPOD> run claude --resume S4
+send-keys -t %3 Enter

@@ -1,0 +1,2 @@
+Plain terminal tabs (cryopod cannot type into these; quit the agent, then run the command there):
+  claude (pid 1000005, in <WORK>/work): <CRYOPOD> run claude --resume S5

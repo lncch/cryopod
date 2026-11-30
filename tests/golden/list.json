@@ -2,10 +2,10 @@
   {
     "id": 1000001,
     "agent": "claude",
-    "bin": "/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/bin/claude",
+    "bin": "/fixture/bin/claude",
     "name": "claude",
-    "cwd": "/private/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/4233694280",
-    "home": "/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/4233694280/claude",
+    "cwd": "/fixture/work",
+    "home": "/fixture/claude",
     "tty": "",
     "args": [
       "--model",
@@ -27,10 +27,10 @@
   {
     "id": 1000002,
     "agent": "claude",
-    "bin": "/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/bin/claude",
+    "bin": "/fixture/bin/claude",
     "name": "claude",
-    "cwd": "/private/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/923376271",
-    "home": "/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/923376271/claude",
+    "cwd": "/fixture/work",
+    "home": "/fixture/claude",
     "tty": "",
     "args": [
       "--model",
@@ -58,10 +58,10 @@
   {
     "id": 1000003,
     "agent": "claude",
-    "bin": "/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/bin/claude",
+    "bin": "/fixture/bin/claude",
     "name": "claude",
-    "cwd": "/private/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/4233694280",
-    "home": "/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/4233694280/claude",
+    "cwd": "/fixture/work",
+    "home": "/fixture/claude",
     "tty": "",
     "args": [
       "--model",
@@ -83,10 +83,10 @@
   {
     "id": 1000004,
     "agent": "claude",
-    "bin": "/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/bin/claude",
+    "bin": "/fixture/bin/claude",
     "name": "claude",
-    "cwd": "/work/demo project",
-    "home": "/var/folders/mq/73m8k9px34z0zmksntc427w40000gn/T/cpe2e2758178686/2177304937/claude",
+    "cwd": "/fixture/work/demo project",
+    "home": "/fixture/claude",
     "tty": "",
     "args": [],
     "child": 0,
@@ -100,5 +100,30 @@
     "why_awake": "",
     "socket": "/nonexistent/1000004.sock",
     "idle_since": "0001-01-01T00:00:00Z"
+  },
+  {
+    "id": 1000005,
+    "agent": "claude",
+    "bin": "/fixture/bin/claude",
+    "name": "claude",
+    "cwd": "/fixture/work",
+    "home": "/fixture/claude",
+    "tty": "",
+    "args": [
+      "--model",
+      "opus",
+      "first prompt"
+    ],
+    "child": 0,
+    "started": "2026-01-01T09:00:00Z",
+    "state": "awake",
+    "sid": "",
+    "title": "quick fix",
+    "mb": 80,
+    "frozen_at": "0001-01-01T00:00:00Z",
+    "resume": null,
+    "why_awake": "",
+    "socket": "/nonexistent/1000005.sock",
+    "idle_since": "2026-01-01T10:00:00Z"
   }
 ]

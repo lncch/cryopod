@@ -82,7 +82,13 @@ func main() {
 		f.Write(append(tr, '\n'))
 		f.Close()
 	}
-	logEntry(map[string]any{"argv": args, "sid": sid, "pid": pid, "ppid": os.Getppid()})
+	var envKeys []string // names only: the e2e suite checks that no CRYOPOD_POD or inherited FAKE_* leaks in
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "CRYOPOD_") || strings.HasPrefix(k, "FAKE_") {
+			envKeys = append(envKeys, k)
+		}
+	}
+	logEntry(map[string]any{"argv": args, "sid": sid, "pid": pid, "ppid": os.Getppid(), "env": envKeys})
 	if slices.Contains(args, "-p") {
 		fmt.Println("one-shot answer")
 		return

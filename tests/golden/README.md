@@ -31,7 +31,11 @@ Frozen screen (needs Go, fake agent, a PTY):
 | `setup_zsh.txt`, `setup_bash.txt`, `setup_fish.txt` | `SHELL=/bin/<sh> cryopod setup </dev/null` (not a terminal: prints the block, writes nothing) |
 | `setup_unknown.txt` | the same with `SHELL=/bin/tcsh` |
 | `setup_zsh_yes.txt`, `setup_zsh_again.txt` | `cryopod setup --yes` twice with `SHELL=/bin/zsh` (first adds, second says already set up) |
-| `adopt_dry_run.txt` | `cryopod adopt --dry-run` against fake `herdr`, `tmux`, `claude` (`fixtures/`) and four stand-in agents |
+| `adopt_dry_run.txt` | `cryopod adopt --dry-run` against fake `herdr`, `tmux`, `claude` (`fixtures/`) and stand-in agents |
+| `adopt_apply.txt` | the real `cryopod adopt` (not dry) against the same fakes: stops the agents, then reports |
+| `adopt-typed.txt` | what the fake `herdr` and `tmux` logged as received from that run: the exact command adopt types into each pane (a leading space is part of it) |
+| `adopt_plain_tabs.txt` | the `Plain terminal tabs` header and the line of one stand-in agent that is in no pane (started detached, killed by pid at exit) |
+| `version.txt` | `cryopod version` shape: only the prefix `cryopod ` is compared, the number is the build's own; capture.sh fails if the output is not `cryopod <digit>...` |
 
 The four pods behind `list.*` are built by `tools.py mkstate` from the real Go-written files in
 `tests/fixtures/pods/`, with these edits: titles, `mb`, times, `why_awake`, `cwd`, `id` set to a
@@ -47,12 +51,24 @@ text, which is the order `list` reads the files.
 2. Pod ids and pids (`list.*`, `adopt_dry_run.txt`): live pids become `1000001..1000004` in the
    order of the roles. In `list.txt` the ID column is right-aligned to 7, so leading spaces
    before the id are replaced too (the real width of a pid varies).
-3. `list.txt` ages (`10 min`, `1 h 30 min`, `1 min`) come from times set a fixed distance
-   before the run. They are exact unless a run takes more than about 30 s.
+3. `list.txt` ages come from times set a fixed distance before the run. `list` formats an age as
+   `N s` below one minute (seconds truncated), `N min` below one hour (minutes floored), else
+   `H h M min` (`internal/cli/list.go` calling `pod.Ago`). The rows sit inside their buckets:
+   630 s gives `10 min`, 90 s gives `1 min`, 5430 s gives `1 h 30 min` (each tolerates a run of
+   30 s or more), and 20.25 s gives `20 s` (the pods file is built right before the run, which
+   must take under 0.75 s). A pod with zero times shows `?`.
 4. `setup_*.txt`: the temp HOME becomes `<HOME>`.
-5. `adopt_dry_run.txt`: the absolute path of the binary becomes `<CRYOPOD>`, and everything from
-   the line `Plain terminal tabs` on is cut, because that section lists whatever agents the machine
-   happens to run outside herdr and tmux.
+5. `adopt_*.txt`: the absolute path of the binary becomes `<CRYOPOD>`, the capture temp dir becomes
+   `<WORK>`, pids become `1000001..1000005` by role. In `adopt_dry_run.txt` and `adopt_apply.txt`
+   everything from the line `Plain terminal tabs` on is cut, because that section lists whatever
+   agents the machine happens to run outside herdr and tmux; `adopt_plain_tabs.txt` keeps only the
+   header and our own stand-in's line. `lsof` (in `/usr/sbin` on macOS) must be on the adopt PATH
+   for the `in <cwd>` part of that line.
+6. `list.*` pods: `bin`, `cwd` and `home` are rewritten to `/fixture/...` so the goldens do not
+   depend on the machine that wrote the fixture files.
+7. `wake_on_focus` is pinned off: the frozen-screen test runs with `XDG_CONFIG_HOME` pointing at an
+   empty temp dir (no `config.toml`), asserts that, and fails if a focus-reporting sequence follows
+   the screen. The golden has none.
 
 ## Fixtures
 
@@ -66,6 +82,7 @@ it never touches the real herdr or tmux. The four stand-in agents are the e2e fa
 
 `tests/fixtures/pods/` holds real pod files: `awake.json`, `frozen.json` and
 `never-frozen-no-args.json` were written by the Go v0.2.1 binary through the e2e harness
-(`CAPTURE_PODS=<dir> go test -run TestCapturePodFixtures`). `args-null.json` was written by Go's
-own `state.Save` with nil slices, because the running pod never writes `"args":null` (it writes
-`[]`); this is the shape the spec asks Rust to read. `"resume":null` is in every awake file.
+(`CAPTURE_PODS=<dir> go test -run TestCapturePodFixtures`). `args-null.json` is written by Go's
+own `state.Save` with nil slices (`go run tests/golden/gen_args_null.go tests/fixtures/pods/args-null.json`
+from the repo root), with `started` carrying nanoseconds and an offset like `time.Now()`; a running pod never writes
+`"args":null` (it writes `[]`), but this is the shape the spec asks Rust to read. `"resume":null` is in every awake file.

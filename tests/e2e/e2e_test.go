@@ -631,3 +631,24 @@ func TestSocketThawDropsWaitingQ(t *testing.T) {
 		t.Fatal("pod closed")
 	}
 }
+
+// TestHarnessEnvIsolated: variables inherited from the caller (the owner's shell may sit inside a
+// pod) must not reach the pod or the agent, and the pod must not pass CRYOPOD_POD to its agent.
+func TestHarnessEnvIsolated(t *testing.T) {
+	t.Setenv("CRYOPOD_POD", "1")
+	t.Setenv("CRYOPOD_AGENT", "claude")
+	t.Setenv("CRYOPOD_IDLE_MINUTES", "1")
+	t.Setenv("FAKE_STATUS", "busy")
+	p := startPod(t)
+	first := p.starts()[0]
+	keys, _ := first["env"].([]any)
+	for _, k := range keys {
+		switch k {
+		case "CRYOPOD_POD", "CRYOPOD_AGENT", "CRYOPOD_IDLE_MINUTES", "FAKE_STATUS":
+			t.Errorf("agent environment holds %v", k)
+		}
+	}
+	if len(keys) == 0 {
+		t.Fatal("fake agent logged no env keys")
+	}
+}

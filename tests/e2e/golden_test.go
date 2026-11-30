@@ -39,10 +39,14 @@ func TestGoldenFrozenScreen(t *testing.T) {
 	}) {
 		t.Fatalf("no frozen screen in output: %q", p.out.String())
 	}
-	// The focus-on sequence follows only when wake-on-focus is on; give it a moment, then keep it if present.
+	// wake_on_focus is pinned off: XDG_CONFIG_HOME is an empty temp dir (no config.toml), so the
+	// default applies and no focus-reporting sequence follows the screen.
+	if _, err := os.Stat(filepath.Join(p.dir, "cfg", "cryopod", "config.toml")); err == nil {
+		t.Fatal("a config.toml exists: wake_on_focus is not pinned to its default (off)")
+	}
 	time.Sleep(300 * time.Millisecond)
 	if out := p.out.String(); strings.Contains(out[strings.LastIndex(out, tail):], "\x1b[?1004h") {
-		got += "\x1b[?1004h"
+		t.Fatal("focus reporting turned on after the frozen screen; wake_on_focus must be off")
 	}
 	got = maskFrozen(got)
 	path := filepath.Join("..", "golden", "frozen_screen.bin")
