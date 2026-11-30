@@ -32,7 +32,9 @@ type Info struct {
 	BusyKnown  bool
 	Busy       bool
 	Active     time.Time
-	Empty      bool // the session has no transcript yet, so there is nothing to resume
+	Empty      bool   // the session has no transcript yet, so there is nothing to resume
+	Pinned     bool   // the agent holds something a freeze would break; Force does not skip it
+	PinnedWhy  string // shown to the user when Pinned
 }
 
 type Agent interface {

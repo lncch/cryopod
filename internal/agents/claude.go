@@ -28,6 +28,7 @@ func (c *claude) Find(p PodView) (*Info, error) {
 		Name      string  `json:"name"`
 		Status    string  `json:"status"`
 		UpdatedAt float64 `json:"updatedAt"`
+		Bridge    string  `json:"bridgeSessionId"` // set while Remote Control is on
 	}
 	found := false
 	for _, pid := range append([]int{p.Child}, p.ChildTree...) {
@@ -58,8 +59,12 @@ func (c *claude) Find(p PodView) (*Info, error) {
 	if status == "" {
 		status = "idle"
 	}
-	return &Info{SID: d.SessionID, Title: d.Name, BusyKnown: true, Busy: status != "idle",
-		Active: active, Empty: len(logs) == 0}, nil
+	info := &Info{SID: d.SessionID, Title: d.Name, BusyKnown: true, Busy: status != "idle",
+		Active: active, Empty: len(logs) == 0}
+	if d.Bridge != "" {
+		info.Pinned, info.PinnedWhy = true, "Remote Control is on (a phone or browser may be attached); run /remote-control and disconnect first"
+	}
+	return info, nil
 }
 
 func (c *claude) ResumeArgv(name string, args []string, info Info) []string {

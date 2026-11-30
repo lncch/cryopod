@@ -114,6 +114,18 @@ func TestClaudeIdleAndEmptyTranscript(t *testing.T) {
 	}
 }
 
+func TestClaudeRemoteControlPins(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "sessions", "5.json"), js(map[string]any{"pid": 5, "sessionId": "s-4", "status": "idle", "bridgeSessionId": "session_01X"}))
+	write(t, filepath.Join(home, "sessions", "6.json"), js(map[string]any{"pid": 6, "sessionId": "s-5", "status": "idle"}))
+	c := newClaude("claude", t.TempDir())
+	on, _ := c.Find(PodView{Child: 5, Home: home})
+	off, _ := c.Find(PodView{Child: 6, Home: home})
+	if !on.Pinned || on.PinnedWhy == "" || off.Pinned {
+		t.Fatalf("%+v %+v", on, off)
+	}
+}
+
 func TestClaudeFindsChildInTree(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, "sessions", "9.json"), js(map[string]any{"pid": 9, "sessionId": "s-3"}))
