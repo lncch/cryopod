@@ -245,6 +245,7 @@ func TestDefaultCommandIsAbsolute(t *testing.T) {
 func TestTypeFailureShowsCommand(t *testing.T) {
 	e := setup(t)
 	pid := agent(t)
+	infoFor(map[int]*agents.Info{pid: idle("S")}) // Apply re-checks the session before it stops the agent
 	e.file(t, "screen_%3", "❯\n")
 	// tmux fake fails everything; capture-pane must work for the recheck, so use a script that fails only send-keys
 	e.file(t, "tmux", "#!/bin/sh\ncase \"$1\" in capture-pane) cat \"$FIX/screen_$3\" ;; *) exit 1 ;; esac\n")
@@ -289,7 +290,7 @@ func TestUnderPod(t *testing.T) {
 	cs, _ := Find()
 	m := byPane(cs)
 	for _, p := range []string{"in", "pod"} {
-		if m[p].Skip != "already under a pod" {
+		if m[p].Skip != UnderPod {
 			t.Errorf("%s: %q", p, m[p].Skip)
 		}
 	}
@@ -406,5 +407,77 @@ func TestNoExecutableSkips(t *testing.T) {
 	cs, _ := Find()
 	if s := byPane(cs)["w"].Skip; s != "cannot find the cryopod executable" {
 		t.Errorf("skip %q", s)
+	}
+}
+
+// Apply looks again right before the SIGTERM: an agent that turned busy since Find is left alone.
+func TestApplyRechecksBeforeStop(t *testing.T) {
+	e := setup(t)
+	pid := agent(t)
+	e.file(t, "tmux_panes", fmt.Sprintf("%%3 %d /w\n", os.Getpid()))
+	e.file(t, "screen_%3", "❯ \n")
+	infoFor(map[int]*agents.Info{pid: idle("S")})
+	all, _ := Find()
+	var c *Candidate
+	for i := range all {
+		if all[i].PID == pid {
+			c = &all[i]
+		}
+	}
+	if c == nil || c.Skip != "" {
+		t.Fatalf("%+v", c)
+	}
+	infoFor(map[int]*agents.Info{pid: {SID: "S", BusyKnown: true, Busy: true, Active: time.Now().Add(-time.Hour)}})
+	if err := Apply(*c); err == nil || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("err = %v", err)
+	}
+	if syscall.Kill(pid, 0) != nil || e.log() != "" {
+		t.Errorf("agent stopped or keys typed: log=%q", e.log())
+	}
+	// a new session id since Find: the typed command would resume the wrong chat
+	infoFor(map[int]*agents.Info{pid: idle("S-new")})
+	if err := Apply(*c); err == nil || syscall.Kill(pid, 0) != nil {
+		t.Fatalf("session change not caught: %v", err)
+	}
+}
+
+// An ancestor missing from the process table has no known owner, so underPod fails closed.
+func TestUnderPodMissingEntryFailsClosed(t *testing.T) {
+	if pod, err := underPod(procs.Table{}, 1<<22); pod || err == nil {
+		t.Errorf("pod=%v err=%v", pod, err)
+	}
+}
+
+// A pod in a plain terminal tab is named like its agent; it must not be listed as a plain tab.
+func TestPlainTabsSkipPods(t *testing.T) {
+	e := setup(t)
+	pod := filepath.Join(e.dir, "cryopod")
+	b, _ := os.ReadFile(os.Args[0])
+	if err := os.WriteFile(pod, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(pod)
+	c.Args = []string{"claude"}
+	c.Env = []string{"STUB_SLEEP=1"}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go c.Wait()
+	t.Cleanup(func() { c.Process.Kill() })
+	time.Sleep(200 * time.Millisecond)
+	t0, err := procs.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := t0[c.Process.Pid]
+	r.Comm = "claude" // macOS ps shows argv[0]; Linux shows the file name, so set it on both
+	t0[c.Process.Pid] = r
+	old := inMuxOrAgent
+	inMuxOrAgent = func(procs.Table, int) bool { return false }
+	defer func() { inMuxOrAgent = old }()
+	for _, x := range plainTabs(t0, nil, map[int]bool{}) {
+		if x.PID == c.Process.Pid {
+			t.Fatalf("pod listed as a plain tab: %+v", x)
+		}
 	}
 }

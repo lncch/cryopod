@@ -28,6 +28,9 @@ const Unverified = "cannot check for unsent text"
 // PlainTab is the Skip text of an agent in a plain terminal tab; Mux is "terminal" for these.
 const PlainTab = "plain terminal tab: cannot type into it from outside"
 
+// UnderPod is the Skip text of an agent that already runs in a pod.
+const UnderPod = "already under a pod"
+
 const (
 	minIdle  = 2 * time.Minute
 	bgMin    = 15 * time.Second
@@ -127,7 +130,8 @@ func underPod(t procs.Table, pid int) (bool, error) {
 		path, err := procs.ExecPath(p)
 		if err != nil {
 			// Pods run as the current user, so another user's process (login, launchd) cannot be one.
-			if t[p].UID != os.Getuid() {
+			// A pid missing from the table has no known owner: fail closed.
+			if pr, ok := t[p]; ok && pr.UID != os.Getuid() {
 				continue
 			}
 			return false, err
@@ -145,7 +149,7 @@ func evaluate(m mux, p pane, t procs.Table, self map[int]bool) Candidate {
 	isPod, perr := underPod(t, p.pid)
 	switch {
 	case isPod:
-		return skip("already under a pod")
+		return skip(UnderPod)
 	case perr != nil:
 		return skip("cannot tell if it is under a pod")
 	case self[p.pid]:
@@ -262,7 +266,9 @@ func plainTabs(t procs.Table, self map[int]bool, seen map[int]bool) []Candidate 
 		} else {
 			argv = []string{t[pid].Comm}
 		}
-		out = append(out, evaluate(mux{name: "terminal"}, pane{"-", pid, t[pid].Comm, argv, cwdOf(pid)}, t, self))
+		if c := evaluate(mux{name: "terminal"}, pane{"-", pid, t[pid].Comm, argv, cwdOf(pid)}, t, self); c.Skip != UnderPod {
+			out = append(out, c) // a pod is named like its agent; it is not an agent to adopt
+		}
 	}
 	slices.SortFunc(out, func(a, b Candidate) int { return a.PID - b.PID })
 	return out
@@ -305,10 +311,18 @@ func Apply(c Candidate) error {
 		return fmt.Errorf("unknown multiplexer %q", c.Mux)
 	}
 	m := muxes[i]
-	if c.Agent == "claude" { // look again: the user may have typed since Find
-		if scr, err := m.read(c.Pane); err != nil || !promptEmpty(scr) {
-			return errors.New("may have unsent text")
-		}
+	// Look again right before the SIGTERM: since Find the agent may have turned busy, started a
+	// background command or subagent, been used, or (claude) got typed text in its prompt.
+	t, err := procs.Snapshot()
+	if err != nil {
+		return fmt.Errorf("cannot read the process table: %w", err)
+	}
+	now := evaluate(m, pane{c.Pane, c.PID, c.Agent, c.Argv, c.Cwd}, t, t.Ancestors(os.Getpid()))
+	if now.Skip != "" && now.Skip != Unverified {
+		return errors.New(now.Skip)
+	}
+	if now.Command != c.Command {
+		return fmt.Errorf("the session changed since the check (now: %s)", now.Command)
 	}
 	if err := syscall.Kill(c.PID, syscall.SIGTERM); err != nil {
 		return fmt.Errorf("stop %d: %w", c.PID, err)
