@@ -21,3 +21,44 @@ name, nameSource, nameSince, status, updatedAt, statusUpdatedAt`. `status` goes 
 Not tested: `claude remote-control` server mode and the `--remote-control` start flag (assumed to
 set the same field, not confirmed). A freeze of a session with a pending `/loop` or scheduled task
 cannot be detected from files, so those tasks are lost on thaw. That is a known gap.
+
+## Typing lag and live Claude run (Task 9)
+
+Run 2026-11-30, Claude Code 2.1.332, macOS. State dir `live9-state`, private tmux server
+(`tmux -L cryopod9`), folder `live9` in the session scratchpad.
+
+### Typing lag
+
+`go test ./internal/e2e/ -run Lag -v` with the fake agent in echo mode (`FAKE_ECHO=1`):
+200 single-byte round trips, direct on a PTY and through `cryopod run`.
+
+| Run | Direct median | Through cryopod median | Overhead | Limit |
+|---|---|---|---|---|
+| 1 | 171.8 us | 221.1 us | 49.3 us | 10 ms |
+
+Result: PASS.
+
+### Live checks
+
+| # | Check | Result |
+|---|---|---|
+| 1a | `cryopod run claude 'reply with only the word: pineapple'`; `freeze <id> --force` shows the freeze screen; `thaw <id>`. `ps`: `claude --resume 41721f78-...` child of the pod. Screen shows `pineapple`. | PASS |
+| 1b | Freeze again; send one key `z`. The pod thawed (`claude --resume 41721f78-...`), the earlier reply is on screen, and `z` is in Claude's input box. | PASS |
+| 1c | Transcript `~/.claude/projects/*live9/41721f78-....jsonl`: exactly 1 user message with string content (`reply with only the word: pineapple`). | PASS |
+| 1d | Second pod with `CRYOPOD_IDLE_MINUTES=1 CRYOPOD_TICK=5s`: showed `frozen` in `cryopod list` about 75 s after its reply, with the freeze screen. A key press thawed it (`claude --resume c8ea25bc-...`, reply `mango` on screen). | PASS |
+| 2 | Typed `draft` with no Enter, `freeze <id> --force`: `23098: skipped, unsent typed text`, exit 1. `list` shows `awake ... (unsent typed text)`. | PASS |
+| 3 | herdr: `herdr tab create --workspace w3 --cwd <live9> --label cryopod-live9 --no-focus` gave pane `w3:pC5`, tab `w3:t6E`. After `pane run " <cryopod> run claude"` and 17 s, `herdr agent get w3:pC5`: `agent: "claude"`, `agent_session: {agent: claude, kind: id, source: herdr:claude, value: bab25687-1920-425c-8a43-e580440e7613}`, `agent_status: "idle"`, `terminal_title: "✳ Claude Code"`. Closed only tab `w3:t6E` with `herdr tab close`. | PASS |
+| 4 | `wake_on_focus = true` via `XDG_CONFIG_HOME`, `CRYOPOD_IDLE_MINUTES=1`, tmux `focus-events on`. The pod auto-froze and stayed frozen (checked at ~30 s and ~34 s after the freeze). Injected focus-out (`ESC [ O`) did nothing; injected focus-in (`ESC [ I`) thawed it (`awake`, reply `kiwi` on screen). | PASS (with a limit) |
+
+Limit on check 4: tmux cannot send a real terminal focus change from outside. The focus
+events were injected with `send-keys -H`, so the real focus path through a terminal was not
+tested. Also, the first `focus-events on` ran before the server existed and failed; it was
+set again on the live server before the focus injections. The pod itself froze before that
+setting, so "no instant thaw when focus reporting is enabled" was checked from that point
+on (frozen for 40 s with focus-events on, before any injected event).
+
+### Not yet tested live
+
+- Codex: after 2026-12-19.
+- Gemini: needs sign-in.
+- opencode.

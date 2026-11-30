@@ -116,6 +116,10 @@ func main() {
 		n, err := os.Stdin.Read(buf)
 		if n > 0 {
 			in := string(buf[:n])
+			if os.Getenv("FAKE_ECHO") == "1" { // lag test: echo only, no logging
+				os.Stdout.Write(buf[:n])
+				continue
+			}
 			logEntry(map[string]any{"input": in})
 			acc.WriteString(in)
 			if strings.Contains(acc.String(), "spawn-bg\r") {
