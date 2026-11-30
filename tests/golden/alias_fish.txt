@@ -1,0 +1,2 @@
+alias claude 'cryopod run claude'
+alias codex 'cryopod run codex'

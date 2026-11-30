@@ -1,0 +1,7 @@
+     ID  AGENT    STATE       MEMORY         IDLE  TITLE / FOLDER
+1000001  claude   can freeze  120 MB       10 min  refactor parser
+1000002  claude   frozen        0 MB   1 h 30 min  write docs
+1000003  claude   awake       300 MB        1 min  a very long title that goes past the for   (background command running)
+1000004  claude   awake         0 MB            ?  demo project
+
+Freezing every 'can freeze' pod frees about 120 MB.

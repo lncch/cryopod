@@ -18,3 +18,20 @@ jobs:
           go-version: stable
       - run: go vet ./...
       - run: go test -count=1 ./...
+  e2e-go-binary:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go build -o "$RUNNER_TEMP/cryopod" .
+      - run: go vet ./...
+        working-directory: tests/e2e
+      - run: go test -count=1 ./...
+        working-directory: tests/e2e
+        env:
+          CRYOPOD_BIN: ${{ runner.temp }}/cryopod

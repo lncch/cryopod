@@ -1,0 +1,6 @@
+#!/bin/sh
+case "$1" in
+list-panes) cat "$FIX/tmux_panes" ;;
+capture-pane) [ "$2 $3 $4" = "-e -p -t" ] || exit 2; cat "$FIX/screen_$5" ;;
+*) echo "$@" >> "$FIX/log" ;;
+esac

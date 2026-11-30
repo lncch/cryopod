@@ -1,0 +1,7 @@
+Add this to <HOME>/.zshrc:
+
+# >>> cryopod >>>
+if command -v cryopod >/dev/null 2>&1; then eval "$(cryopod alias)"; fi
+# <<< cryopod <<<
+
+Not a terminal, so nothing was written. Add it by hand, or run: cryopod setup --yes

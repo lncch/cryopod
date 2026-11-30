@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/creack/pty"
-	"github.com/lncch/cryopod/internal/procs"
 )
 
 var root string // short temp dir: socket paths must fit in 104 bytes
@@ -38,16 +37,30 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// build compiles the fake agent and copies the binary under test (CRYOPOD_BIN) next to it.
 func build() int {
-	for _, b := range [][]string{
-		{"-o", filepath.Join(root, "bin", "cryopod"), "github.com/lncch/cryopod"},
-		{"-o", filepath.Join(root, "bin", "claude"), "./testdata/fakeagent"},
-	} {
-		out, err := exec.Command("go", append([]string{"build"}, b...)...).CombinedOutput()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "go build %v: %v\n%s", b, err, out)
-			return 1
-		}
+	src := os.Getenv("CRYOPOD_BIN")
+	if !filepath.IsAbs(src) {
+		fmt.Fprintln(os.Stderr, "CRYOPOD_BIN must be set to the absolute path of the cryopod binary to test")
+		return 1
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "CRYOPOD_BIN:", err)
+		return 1
+	}
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "cryopod"), data, 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	out, err := exec.Command("go", "build", "-o", filepath.Join(root, "bin", "claude"), "./testdata/fakeagent").CombinedOutput()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "go build fakeagent: %v\n%s", err, out)
+		return 1
 	}
 	return 0
 }
@@ -143,7 +156,7 @@ func (p *pod) stop() {
 	}
 	for _, e := range p.log() {
 		if pid, ok := e["pid"].(float64); ok {
-			if argv, err := procs.Argv(int(pid)); err == nil && len(argv) > 0 && filepath.Base(argv[0]) == "claude" {
+			if argv, err := argv(int(pid)); err == nil && len(argv) > 0 && filepath.Base(argv[0]) == "claude" {
 				syscall.Kill(int(pid), syscall.SIGTERM)
 			}
 		}
@@ -400,7 +413,7 @@ func TestHangupCleansUp(t *testing.T) {
 
 func TestPodNamedLikeAgent(t *testing.T) {
 	p := startPod(t)
-	argv, err := procs.Argv(p.cmd.Process.Pid)
+	argv, err := argv(p.cmd.Process.Pid)
 	if err != nil || len(argv) == 0 || argv[0] != "claude" {
 		t.Fatalf("pod argv = %q, %v; want argv[0] claude", argv, err)
 	}

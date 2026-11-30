@@ -1,0 +1,7 @@
+Add this to <HOME>/.zshrc:
+
+# >>> cryopod >>>
+if command -v cryopod >/dev/null 2>&1; then eval "$(cryopod alias)"; fi
+# <<< cryopod <<<
+
+Added to <HOME>/.zshrc. Open a new shell to use it.

@@ -1,0 +1,9 @@
+#!/bin/sh
+cat <<'X'
+Usage: claude [options] [command] [prompt]
+
+Options:
+  -r, --resume [value]                  Resume a conversation by session ID
+  --append-system-prompt <prompt>       Append a system prompt
+  --model <model>                       Model for the current session
+X

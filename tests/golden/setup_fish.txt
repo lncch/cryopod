@@ -1,0 +1,7 @@
+Add this to <HOME>/.config/fish/config.fish:
+
+# >>> cryopod >>>
+type -q cryopod; and cryopod alias --fish | source
+# <<< cryopod <<<
+
+Not a terminal, so nothing was written. Add it by hand, or run: cryopod setup --yes

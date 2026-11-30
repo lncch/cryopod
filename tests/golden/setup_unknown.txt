@@ -1,0 +1,6 @@
+Unknown shell "/bin/tcsh". Add these lines to your shell's startup file:
+alias claude='cryopod run claude'
+alias codex='cryopod run codex'
+alias gemini='cryopod run gemini'
+alias opencode='cryopod run opencode'
+Or, in a POSIX shell: eval "$(cryopod alias)"
