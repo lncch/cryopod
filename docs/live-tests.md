@@ -93,3 +93,36 @@ bab25687 (herdr pod) and the wake_on_focus pod (kiwi) were not counted.
 - Codex: after 2026-12-19.
 - Gemini: needs sign-in.
 - opencode.
+
+## Terminal apps
+
+Run 2026-11-30 by the controller on macOS, with cryopod built from v2 `af1fcce`.
+
+### Fake agent
+
+The fake agent is `internal/e2e/testdata/fakeagent`, run with isolated state.
+
+| Terminal | Check | Result |
+|---|---|---|
+| Terminal.app | `freeze --force` drew the frozen screen, and the tab title was `❄ fake chat` (screenshot). Key thaw: a key was typed into the tab through Terminal's AppleScript `do script`, which sends the text plus Return. The agent restarted with `--resume <same sid>` and received `z\r`. A window resize gave the agent winsize `[42,170]`. After the agent exited, the tab's `stty` showed `icanon isig echo`, so the terminal was restored. | PASS |
+| Ghostty 1.4.0 | `freeze` drew the frozen screen, with title `❄ fake chat` (screenshot). Thaw by command restarted the agent with `--resume <same sid>`. After exit, `stty` showed `icanon isig echo`. | PASS |
+
+Key thaw and resize were not tested in Ghostty, because there was no way to send keys to it
+from a script here.
+
+### Real Claude Code 2.1.332
+
+Clean environment, scratch folder, no message sent.
+
+| Terminal | Check | Result |
+|---|---|---|
+| Terminal.app | Claude drew correctly inside the pod (screenshot). `freeze --force` freed 563 MB. Thaw by command redrew Claude correctly. The thaw started a fresh session because no message had been sent, which is expected. | PASS |
+| Ghostty 1.4.0, first run | `freeze` refused with "unsent typed text", though nothing had been typed. The captured stdin showed that Ghostty's kitty graphics reply `ESC _ Gi=31;OK ESC \` (an APC string) was counted as typing. Fixed in `af1fcce`, which treats APC, PM and SOS as terminal replies. | FAIL |
+| Ghostty 1.4.0, re-run with the fix | `freeze --force` freed 529 MB. Thaw redrew Claude correctly. | PASS |
+
+### Not tested
+
+- VS Code's terminal: computer use was busy in another session.
+- iTerm2 and kitty: not installed.
+- kitty and WezTerm send the same APC reply as Ghostty, so the fix applies to them. Neither
+  was run.

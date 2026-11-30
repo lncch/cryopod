@@ -23,7 +23,7 @@ Nothing is deleted: every agent already saves the whole conversation to disk as 
                           └───────────────────────────────┘
 ```
 
-Tested in tmux and herdr. Other terminals (Terminal, iTerm2, Ghostty, kitty, VS Code) are not tested yet. macOS and Linux.
+Tested in Terminal.app, Ghostty, tmux and herdr. VS Code's terminal, iTerm2, kitty and WezTerm are not tested yet. macOS and Linux.
 
 ## Install
 
@@ -199,6 +199,14 @@ Full notes are in [docs/live-tests.md](docs/live-tests.md).
   showed the first prompt was sent once, never again. Refusal with unsent text worked.
   Remote Control is detected. A `/loop` or scheduled task is not visible from files.
 - **herdr: tested live.** A pod showed up in herdr with the agent name, session id and status.
+- **Terminal.app and Ghostty 1.4.0: tested live** (macOS, one run each). With the fake agent:
+  the frozen screen and its tab title, thaw with the same session id, and the terminal
+  restored after exit. In Terminal.app, a key thaw and a window resize also worked. With
+  real Claude Code 2.1.332, freeze freed 563 MB (Terminal.app) and 529 MB (Ghostty), and
+  thaw redrew Claude correctly. The first Ghostty run found a bug: its kitty graphics reply
+  was counted as typing, so freeze refused. That is fixed, and the re-run passed. Key thaw and
+  resize were not tested in Ghostty. VS Code's terminal, iTerm2, kitty and WezTerm were not
+  tested.
 - **Codex, Gemini, opencode: not tested live.** They are tested against sample session stores
   only. Codex is planned after 2026-12-19. Gemini needs a sign-in. Reports welcome.
 - **`wake_on_focus`: the focus change was simulated.** Focus-in and focus-out codes were
