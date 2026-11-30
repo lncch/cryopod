@@ -67,11 +67,23 @@ func Save(p Pod) error {
 	if err != nil {
 		return err
 	}
-	tmp := podFile(p.ID) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	t, err := os.CreateTemp(PodsDir(), strconv.Itoa(p.ID)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, podFile(p.ID))
+	_, werr := t.Write(b)
+	if cerr := t.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(t.Name())
+		return werr
+	}
+	if err := os.Rename(t.Name(), podFile(p.ID)); err != nil {
+		os.Remove(t.Name())
+		return err
+	}
+	return nil
 }
 
 func Load(id int) (Pod, error) {
@@ -108,7 +120,7 @@ func List() ([]Pod, error) {
 	var out []Pod
 	for _, f := range fs {
 		id, err := strconv.Atoi(filepath.Base(f[:len(f)-len(".json")]))
-		if err != nil {
+		if err != nil || id <= 0 {
 			continue
 		}
 		p, err := Load(id)

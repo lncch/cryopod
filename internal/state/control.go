@@ -3,11 +3,37 @@ package state
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
+
+// readDeadline bounds reading the request only; handlers may run longer.
+var readDeadline = 10 * time.Second
+
+// ensureDir makes dir and checks it is ours, a real directory, and private.
+func ensureDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("%s: not a directory owned by this user", dir)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return os.Chmod(dir, 0o700)
+	}
+	return nil
+}
 
 type Request struct {
 	Op     string `json:"op"` // freeze | thaw | status
@@ -27,7 +53,7 @@ func Serve(id int, handle func(Request) Reply) (stop func(), err error) {
 	if p, e := Load(id); e == nil && p.Socket != "" {
 		path = p.Socket
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := ensureDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	os.Remove(path)
@@ -40,7 +66,11 @@ func Serve(id int, handle func(Request) Reply) (stop func(), err error) {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
-				return
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+				continue
 			}
 			serveConn(c, handle)
 		}
@@ -50,9 +80,9 @@ func Serve(id int, handle func(Request) Reply) (stop func(), err error) {
 
 func serveConn(c net.Conn, handle func(Request) Reply) {
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(10 * time.Second))
+	c.SetReadDeadline(time.Now().Add(readDeadline))
 	var req Request
-	line, err := bufio.NewReader(c).ReadBytes('\n')
+	line, err := bufio.NewReader(io.LimitReader(c, 64<<10)).ReadBytes('\n')
 	if err == nil {
 		err = json.Unmarshal(line, &req)
 	}
@@ -61,6 +91,7 @@ func serveConn(c net.Conn, handle func(Request) Reply) {
 		rep = handle(req)
 	}
 	b, _ := json.Marshal(rep)
+	c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	c.Write(append(b, '\n'))
 }
 

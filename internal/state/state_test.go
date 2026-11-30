@@ -3,7 +3,9 @@ package state
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -96,5 +98,69 @@ func TestLongSocketPathFallback(t *testing.T) {
 	defer stop()
 	if r, err := Call(id, Request{Op: "status"}, time.Second); err != nil || r.Error != "status" {
 		t.Fatalf("Call = %+v, %v", r, err)
+	}
+}
+
+func TestSlowHandlerStillReplies(t *testing.T) {
+	tmpState(t)
+	old := readDeadline
+	readDeadline = 200 * time.Millisecond
+	defer func() { readDeadline = old }()
+	id := os.Getpid()
+	Save(Pod{ID: id})
+	stop, err := Serve(id, func(r Request) Reply { time.Sleep(500 * time.Millisecond); return Reply{OK: true} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if r, err := Call(id, Request{Op: "freeze"}, 2*time.Second); err != nil || !r.OK {
+		t.Fatalf("Call = %+v, %v", r, err)
+	}
+}
+
+func TestConcurrentSave(t *testing.T) {
+	tmpState(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if err := Save(Pod{ID: os.Getpid(), MB: i}); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if _, err := Load(os.Getpid()); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(PodsDir(), "*.tmp")); len(m) != 0 {
+		t.Errorf("leftover temp files: %v", m)
+	}
+}
+
+func TestEnsureDir(t *testing.T) {
+	d := filepath.Join(t.TempDir(), "wide")
+	os.Mkdir(d, 0o777)
+	os.Chmod(d, 0o777)
+	if err := ensureDir(d); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(d); fi.Mode().Perm() != 0o700 {
+		t.Errorf("mode = %v", fi.Mode().Perm())
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	os.Symlink(d, link)
+	if err := ensureDir(link); err == nil {
+		t.Error("symlink should be rejected")
+	}
+}
+
+func TestListSkipsBadID(t *testing.T) {
+	tmpState(t)
+	os.MkdirAll(PodsDir(), 0o700)
+	os.WriteFile(filepath.Join(PodsDir(), "0.json"), []byte("{}"), 0o600)
+	if ps, _ := List(); len(ps) != 0 {
+		t.Errorf("List = %+v", ps)
 	}
 }
