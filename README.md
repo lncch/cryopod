@@ -143,27 +143,6 @@ Details: [docs/live-tests.md](docs/live-tests.md).
 - Thawing restarts the agent, so MCP servers restart too.
 - Windows is not supported.
 
-## Compared with similar tools
-
-Facts below come from each project's own README. Check them for newer changes.
-
-| | cryopod | [claude-hibernate](https://github.com/novarii/claude-hibernate) | [Hibernaut](https://github.com/abdulhaseeb7603/hibernaut) |
-|---|---|---|---|
-| Agents | Claude Code, Codex, Gemini CLI, opencode | Claude Code, pi | Claude Code |
-| Language | Go | Rust | Rust |
-| Platforms | macOS, Linux | macOS, Linux | Windows, macOS, Linux |
-| Idle default | 30 min for Claude. Off for the others | 30 min | 10 min |
-| Wake trigger | any key, the command, or terminal focus (opt in) | any key | focus the tab, type, or send a message |
-| Adopt running sessions | `adopt`: herdr and tmux panes | `migrate`: herdr | `adopt`: terminals on Windows. Editor chats move in on their own |
-| Unsent typed text | blocks the freeze | kept and restored on wake (needs a Claude Code mod) | blocks sleep in a terminal |
-| Pending `/loop` or cron | not detected for tasks Claude makes. See Limits | blocks sleep | blocks sleep |
-| Remote Control | blocks the freeze | blocks sleep | not stated |
-| Tested | Claude Code live, one run each, one machine. Other agents not live | CI badge, no tested versions stated | Claude Code 2.1.301 to 2.1.311, e2e tests in CI (per its README) |
-
-Hibernaut also covers Windows and VS Code's chat panel. claude-hibernate keeps unsent text and
-the permission mode across a sleep. cryopod is the one that covers Codex, Gemini CLI and
-opencode.
-
 ## License
 
 MIT
