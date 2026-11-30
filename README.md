@@ -117,8 +117,9 @@ idle_minutes = 30
 idle_minutes = 60
 ```
 
-The env var `CRYOPOD_IDLE_MINUTES` overrides the file. Your terminal must report focus changes
-for `wake_on_focus` to work. In tmux, set `focus-events on`.
+The env var `CRYOPOD_IDLE_MINUTES` overrides the file for Claude. It never turns auto-freeze on
+for Codex, Gemini or opencode: only `[agents.<name>] idle_minutes` does. Your terminal must
+report focus changes for `wake_on_focus` to work. In tmux, set `focus-events on`.
 
 ## Safety rules
 

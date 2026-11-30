@@ -35,7 +35,7 @@ func path() string {
 // LoadConfig returns settings for one agent. A missing or broken file means defaults.
 func LoadConfig(agent string) Config {
 	c := Config{}
-	autoFreeze := true // top-level idle_minutes must not enable it for these three
+	autoFreeze := true // top-level idle_minutes and the env var must not enable it for these three
 	switch agent {
 	case "claude":
 		c.IdleMinutes = 30
@@ -59,7 +59,8 @@ func LoadConfig(agent string) Config {
 			}
 		}
 	}
-	if v, err := strconv.ParseFloat(os.Getenv("CRYOPOD_IDLE_MINUTES"), 64); err == nil {
+	// like top-level idle_minutes, the env var never turns auto-freeze on for codex, gemini, opencode
+	if v, err := strconv.ParseFloat(os.Getenv("CRYOPOD_IDLE_MINUTES"), 64); err == nil && autoFreeze {
 		c.IdleMinutes = v
 	}
 	return c

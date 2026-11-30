@@ -31,8 +31,12 @@ func TestConfigLayers(t *testing.T) {
 	if got := LoadConfig("claude").IdleMinutes; got != 2 {
 		t.Errorf("env claude = %v", got)
 	}
-	if got := LoadConfig("codex").IdleMinutes; got != 2 {
-		t.Errorf("env codex = %v", got)
+	// the env var applies only where auto-freeze is on by default; [agents.codex] still decides codex
+	if got := LoadConfig("codex").IdleMinutes; got != 5 {
+		t.Errorf("env codex = %v, want 5 from [agents.codex]", got)
+	}
+	if got := LoadConfig("gemini").IdleMinutes; got != 0 {
+		t.Errorf("env gemini = %v, want 0", got)
 	}
 }
 
