@@ -35,6 +35,18 @@ var unsentCases = []struct {
 	{"\x1b[200~text\x1b[201~", true},
 	{"é", true},
 	{"é\x7f", false},
+	{"abc\n", true},
+	{"\x1b[?2004;2$y", false},
+	{"\x1b[?1;2$y\x1b[1;2$y", false},
+	{"\t", true},
+	{"\x12", true},
+	{"\x16", true},
+	{"\x19", true},
+	{"\x1b]abc", true},
+	{"\x1b]abcxyz\r", false},
+	{"\x1bPabc\x03", false},
+	{"\x1b\r", false},
+	{"\x1bx", true},
 }
 
 func TestUnsent(t *testing.T) {
@@ -81,6 +93,11 @@ func TestSentLines(t *testing.T) {
 		{"hi\x1b[13u", []string{"hi"}},
 		{"a\rb\r", []string{"a", "b"}},
 		{"é\x7fx\r", []string{"x"}},
+		{"\x1b/loop 5m x\r", []string{"/loop 5m x"}},
+		{"ab\ncd\r", []string{"ab\ncd"}},
+		{"\x1b]ab\rx\r", []string{"", "x"}},
+		{"a\tb\r", []string{""}},
+		{"\x1b[?1;2$y/x\r", []string{"/x"}},
 		{"\x1b[I/loop\x1b[O\r", []string{"/loop"}},
 	}
 	for _, c := range cases {
@@ -115,5 +132,32 @@ func TestLineBounded(t *testing.T) {
 	u.Feed([]byte("\r"))
 	if got := u.TakeSent(); len(got) != 1 || len(got[0]) != maxLine {
 		t.Fatalf("bad sent line len")
+	}
+}
+
+func TestOSCSwallowCapped(t *testing.T) {
+	var u Unsent
+	u.Feed([]byte("\x1b]abc"))
+	u.Feed([]byte("xyz"))
+	if !u.Pending() {
+		t.Fatal("typing after open OSC must be pending")
+	}
+	u.Feed(make([]byte, 600))
+	u.Feed([]byte("\x1b[A"))
+	u.Reset()
+	u.Feed([]byte("\x1b]"))
+	u.Feed(append(make([]byte, 600), 'q'))
+	u.Feed([]byte("\r"))
+	if got := u.TakeSent(); len(got) != 1 {
+		t.Fatalf("enter after capped OSC not recorded: %q", got)
+	}
+}
+
+func TestEscThenTypeSplit(t *testing.T) {
+	var u Unsent
+	u.Feed([]byte("\x1b"))
+	u.Feed([]byte("/loop 5m x\r"))
+	if got := u.TakeSent(); len(got) != 1 || got[0] != "/loop 5m x" {
+		t.Fatalf("got %q", got)
 	}
 }
