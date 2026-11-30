@@ -1,0 +1,287 @@
+package adopt
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/lncch/cryopod/internal/agents"
+)
+
+const claudeHelp = `Usage: claude [options] [command] [prompt]
+
+Options:
+  -r, --resume [value]                  Resume a conversation by session ID
+  --append-system-prompt <prompt>       Append a system prompt
+  --model <model>                       Model for the current session
+`
+
+// TestMain lets the test binary stand in for an agent (sleeps) or for a pod (runs an agent child).
+func TestMain(m *testing.M) {
+	switch {
+	case os.Getenv("STUB_SLEEP") != "":
+		time.Sleep(5 * time.Minute)
+		return
+	case os.Getenv("STUB_POD") != "":
+		c := exec.Command(os.Getenv("STUB_POD"))
+		c.Args = []string{"claude"}
+		c.Env = []string{"STUB_SLEEP=1"}
+		c.Run()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+type env struct{ dir string }
+
+// setup puts fake herdr, tmux and claude on PATH. Fixtures are files in dir; commands received go to dir/log.
+func setup(t *testing.T) env {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	t.Setenv("FIX", dir)
+	t.Setenv("CRYOPOD_STATE", t.TempDir())
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("claude", "#!/bin/sh\ncat <<'X'\n"+claudeHelp+"X\n")
+	write("herdr", `#!/bin/sh
+case "$1 $2" in
+"agent list") cat "$FIX/agents.json" ;;
+"pane process-info") cat "$FIX/pi_$4.json" ;;
+"pane read") cat "$FIX/screen_$3" ;;
+*) echo "$@" >> "$FIX/log" ;;
+esac
+`)
+	write("tmux", `#!/bin/sh
+case "$1" in
+list-panes) cat "$FIX/tmux_panes" ;;
+capture-pane) cat "$FIX/screen_$3" ;;
+*) echo "$@" >> "$FIX/log" ;;
+esac
+`)
+	old := cryopodCmd
+	cryopodCmd = func() string { return "cryopod" }
+	t.Cleanup(func() {
+		cryopodCmd = old
+		findInfo = func(a agents.Agent, v agents.PodView) (*agents.Info, error) { return a.Find(v) }
+	})
+	return env{dir}
+}
+
+func (e env) file(t *testing.T, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(e.dir, name), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e env) log() string { b, _ := os.ReadFile(filepath.Join(e.dir, "log")); return string(b) }
+
+// agent starts a stand-in named claude and reaps it when it dies.
+func agent(t *testing.T, args ...string) int {
+	c := exec.Command(os.Args[0])
+	c.Args = append([]string{"claude"}, args...)
+	c.Env = []string{"STUB_SLEEP=1"}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go c.Wait()
+	t.Cleanup(func() { c.Process.Kill() })
+	return c.Process.Pid
+}
+
+func infoFor(m map[int]*agents.Info) {
+	findInfo = func(_ agents.Agent, v agents.PodView) (*agents.Info, error) { return m[v.Child], nil }
+}
+
+func idle(sid string) *agents.Info {
+	return &agents.Info{SID: sid, BusyKnown: true, Active: time.Now().Add(-10 * time.Minute)}
+}
+
+func herdrFixtures(t *testing.T, e env, panes map[string]int) {
+	var rows []string
+	for id, pid := range panes {
+		rows = append(rows, fmt.Sprintf(`{"agent":"claude","pane_id":"%s","agent_status":"idle"}`, id))
+		e.file(t, "pi_"+id+".json", fmt.Sprintf(`{"id":"x","result":{"process_info":{"foreground_processes":[{"pid":%d,"argv0":"claude","argv":["claude"],"cwd":"/w"}]}}}`, pid))
+	}
+	e.file(t, "agents.json", `{"id":"x","result":{"agents":[`+strings.Join(rows, ",")+`]}}`)
+}
+
+func byPane(cs []Candidate) map[string]Candidate {
+	m := map[string]Candidate{}
+	for _, c := range cs {
+		m[c.Pane] = c
+	}
+	return m
+}
+
+func TestHerdrCandidates(t *testing.T) {
+	e := setup(t)
+	p1, p2, p3 := agent(t), agent(t), agent(t)
+	herdrFixtures(t, e, map[string]int{"w1:p1": p1, "w1:p2": p2, "w1:p3": p3})
+	infoFor(map[int]*agents.Info{p1: idle("S1"), p2: {SID: "S2", BusyKnown: true, Busy: true, Active: time.Now().Add(-time.Hour)}, p3: idle("S3")})
+	e.file(t, "screen_w1:p1", "some output\n│ ❯ │\n")
+	e.file(t, "screen_w1:p2", "❯\n")
+	e.file(t, "screen_w1:p3", "output\n❯ hello\n❯\n")
+	cs, err := Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byPane(cs)
+	if c := m["w1:p1"]; c.Skip != "" || c.Command != "cryopod run claude --resume S1" || c.PID != p1 || c.Mux != "herdr" {
+		t.Errorf("p1: %+v", c)
+	}
+	if c := m["w1:p2"]; c.Skip != "the agent is busy" {
+		t.Errorf("p2: %+v", c)
+	}
+	if c := m["w1:p3"]; c.Skip != "may have unsent text" {
+		t.Errorf("p3: %+v", c)
+	}
+}
+
+func TestSkipRules(t *testing.T) {
+	e := setup(t)
+	recent, noSID, other := agent(t), agent(t), agent(t)
+	herdrFixtures(t, e, map[string]int{"a": recent, "b": noSID, "c": other})
+	infoFor(map[int]*agents.Info{recent: {SID: "R", BusyKnown: true, Active: time.Now().Add(-30 * time.Second)}, other: idle("O")})
+	e.file(t, "screen_c", "❯\n")
+	cs, _ := Find()
+	m := byPane(cs)
+	if !strings.HasPrefix(m["a"].Skip, "used 30 s ago") && !strings.HasPrefix(m["a"].Skip, "used 3") {
+		t.Errorf("recent: %q", m["a"].Skip)
+	}
+	if m["b"].Skip != "session id unknown" {
+		t.Errorf("no sid: %q", m["b"].Skip)
+	}
+	if m["c"].Skip != "" {
+		t.Errorf("ok: %q", m["c"].Skip)
+	}
+	if !promptEmpty("x\n| ❯\n") || promptEmpty("no prompt here") || promptEmpty("❯\n❯ hi") {
+		t.Error("promptEmpty")
+	}
+}
+
+func TestUnderPod(t *testing.T) {
+	e := setup(t)
+	// A pod: the test binary copied to a file named cryopod, run as argv[0]=claude, with an agent child.
+	pod := filepath.Join(e.dir, "cryopod")
+	b, _ := os.ReadFile(os.Args[0])
+	if err := os.WriteFile(pod, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(pod)
+	c.Args = []string{"claude"}
+	c.Env = []string{"STUB_POD=" + os.Args[0]}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go c.Wait()
+	t.Cleanup(func() { c.Process.Kill() })
+	var child int
+	for i := 0; i < 100 && child == 0; i++ {
+		time.Sleep(50 * time.Millisecond)
+		if k := descendants(t, c.Process.Pid); len(k) > 0 {
+			child = k[0]
+		}
+	}
+	if child == 0 {
+		t.Fatal("pod child did not start")
+	}
+	free := agent(t)
+	herdrFixtures(t, e, map[string]int{"in": child, "pod": c.Process.Pid, "free": free})
+	infoFor(map[int]*agents.Info{child: idle("A"), free: idle("B")})
+	e.file(t, "screen_free", "❯\n")
+	cs, _ := Find()
+	m := byPane(cs)
+	for _, p := range []string{"in", "pod"} {
+		if m[p].Skip != "already under a pod" {
+			t.Errorf("%s: %q", p, m[p].Skip)
+		}
+	}
+	if m["free"].Skip != "" {
+		t.Errorf("free: %q", m["free"].Skip)
+	}
+}
+
+func descendants(t *testing.T, pid int) []int {
+	out, _ := exec.Command("pgrep", "-P", fmt.Sprint(pid)).Output()
+	var r []int
+	for _, f := range strings.Fields(string(out)) {
+		var n int
+		fmt.Sscan(f, &n)
+		r = append(r, n)
+	}
+	return r
+}
+
+func TestTmuxApply(t *testing.T) {
+	e := setup(t)
+	pid := agent(t, "--append-system-prompt", "two words")
+	e.file(t, "tmux_panes", fmt.Sprintf("%%3 %d /w\n", os.Getpid()))
+	e.file(t, "screen_%3", "❯ \n")
+	infoFor(map[int]*agents.Info{pid: idle("S2")})
+	cs, err := Find()
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("%v %+v", err, cs)
+	}
+	c := cs[0]
+	want := "cryopod run claude --append-system-prompt 'two words' --resume S2"
+	if c.Skip != "" || c.Command != want {
+		t.Fatalf("%+v", c)
+	}
+	if err := Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if syscall.Kill(pid, 0) == nil {
+		t.Error("agent still alive")
+	}
+	if got := e.log(); got != "send-keys -t %3 -l  "+want+"\nsend-keys -t %3 Enter\n" {
+		t.Errorf("log:\n%s", got)
+	}
+}
+
+func TestApplyFailsTypesNothing(t *testing.T) {
+	e := setup(t)
+	// A pid that cannot be signalled makes Apply fail before it types (the 20 s no-exit path is not tested).
+	err := Apply(Candidate{Mux: "tmux", Pane: "%9", PID: 1 << 22, Agent: "other", Command: "x"})
+	if err == nil || e.log() != "" {
+		t.Errorf("err=%v log=%q", err, e.log())
+	}
+}
+
+func TestDryRunChangesNothing(t *testing.T) {
+	e := setup(t)
+	pid := agent(t)
+	herdrFixtures(t, e, map[string]int{"w1:p1": pid})
+	infoFor(map[int]*agents.Info{pid: idle("S1")})
+	e.file(t, "screen_w1:p1", "❯\n")
+	cs, _ := Find()
+	var out bytes.Buffer
+	if code := Report(cs, true, false, &out); code != 0 {
+		t.Fatal(code)
+	}
+	if !strings.Contains(out.String(), "would adopt: cryopod run claude --resume S1") {
+		t.Errorf("out: %s", out.String())
+	}
+	if syscall.Kill(pid, 0) != nil || e.log() != "" {
+		t.Errorf("dry run changed something: log=%q", e.log())
+	}
+}
+
+func TestUnverifiedNeedsFlag(t *testing.T) {
+	var out bytes.Buffer
+	c := Candidate{Mux: "tmux", Pane: "%1", PID: 1, Agent: "codex", Skip: Unverified, Command: "cryopod run codex"}
+	Report([]Candidate{c}, true, false, &out)
+	Report([]Candidate{c}, true, true, &out)
+	if s := out.String(); !strings.Contains(s, "skipped, "+Unverified) || !strings.Contains(s, "would adopt") {
+		t.Errorf("out: %s", s)
+	}
+}

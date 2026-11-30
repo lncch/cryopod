@@ -47,3 +47,17 @@ func parseProcargs(b []byte) ([]string, error) {
 	}
 	return out, nil
 }
+
+// ExecPath is the file pid was started from. A process can change its argv[0] (a pod does), not this.
+func ExecPath(pid int) (string, error) {
+	b, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil || len(b) < 4 {
+		return "", errors.New("procargs2 unreadable")
+	}
+	b = b[4:]
+	i := bytes.IndexByte(b, 0)
+	if i < 0 {
+		i = len(b)
+	}
+	return string(b[:i]), nil
+}

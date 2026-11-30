@@ -17,6 +17,7 @@ const usage = `usage:
   cryopod list [--json]             pods: id, agent, state, memory, idle, title, why awake
   cryopod freeze <id>... | --idle 3h [--dry-run] [--force] [--min-idle 20m]
   cryopod thaw <id>... | --all
+  cryopod adopt [--dry-run] [--include-unverified]
   cryopod version`
 
 // Main runs one command and returns the exit code.
@@ -37,6 +38,8 @@ func Main(args []string) int {
 		return freeze(args[1:])
 	case "thaw":
 		return thaw(args[1:])
+	case "adopt":
+		return adoptCmd(args[1:])
 	case "version", "--version", "-V":
 		fmt.Println("cryopod " + Version)
 		return 0
