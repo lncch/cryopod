@@ -113,7 +113,8 @@ func alive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// List returns live pods and deletes the files of dead ones.
+// List returns live pods and deletes the files of dead ones, even files it cannot parse
+// (v0.1 left those behind). A live process's unreadable or foreign file is skipped quietly.
 func List() ([]Pod, error) {
 	fs, err := filepath.Glob(filepath.Join(PodsDir(), "*.json"))
 	if err != nil {
@@ -125,12 +126,12 @@ func List() ([]Pod, error) {
 		if err != nil || id <= 0 {
 			continue
 		}
-		p, err := Load(id)
-		if err != nil {
-			continue
-		}
 		if !alive(id) {
 			Remove(id)
+			continue
+		}
+		p, err := Load(id)
+		if err != nil || p.ID != id { // a v0.1 pod writes "pid", not "id": not ours to show
 			continue
 		}
 		out = append(out, p)

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -165,5 +166,27 @@ func TestListSkipsBadID(t *testing.T) {
 	os.WriteFile(filepath.Join(PodsDir(), "0.json"), []byte("{}"), 0o600)
 	if ps, _ := List(); len(ps) != 0 {
 		t.Errorf("List = %+v", ps)
+	}
+}
+
+// v0.1 pod files: unparseable or without "id". Dead ones are removed; a live one is not listed.
+func TestListCleansV01Leftovers(t *testing.T) {
+	tmpState(t)
+	if err := os.MkdirAll(PodsDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dead, live := deadPID(t), os.Getpid()
+	broken := podFile(dead)
+	os.WriteFile(broken, []byte(`{"pid": 1, "started": 1764500000.5, "frozen_at": 17645`), 0o600)
+	os.WriteFile(podFile(live), []byte(`{"pid": `+strconv.Itoa(live)+`, "agent": "claude"}`), 0o600)
+	ps, err := List()
+	if err != nil || len(ps) != 0 {
+		t.Fatalf("List = %+v, %v", ps, err)
+	}
+	if _, err := os.Stat(broken); !os.IsNotExist(err) {
+		t.Error("dead v0.1 file not removed")
+	}
+	if _, err := os.Stat(podFile(live)); err != nil {
+		t.Error("a live process's file must be left alone")
 	}
 }
