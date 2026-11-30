@@ -18,6 +18,9 @@ const usage = `usage:
   cryopod freeze <id>... | --idle 3h [--dry-run] [--force] [--min-idle 20m]
   cryopod thaw <id>... | --all
   cryopod adopt [--dry-run] [--include-unverified]
+  cryopod alias [--fish]            print aliases for agents found on PATH
+  cryopod setup [--yes]             add the alias block to your shell file
+  cryopod uninstall                 remove that block
   cryopod version`
 
 // Main runs one command and returns the exit code.
@@ -40,6 +43,12 @@ func Main(args []string) int {
 		return thaw(args[1:])
 	case "adopt":
 		return adoptCmd(args[1:])
+	case "alias":
+		return aliasCmd(args[1:])
+	case "setup":
+		return setupCmd(args[1:])
+	case "uninstall":
+		return uninstallCmd(args[1:])
 	case "version", "--version", "-V":
 		fmt.Println("cryopod " + Version)
 		return 0
