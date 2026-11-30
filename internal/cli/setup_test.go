@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -43,7 +44,7 @@ func TestSetupAsksAndWrites(t *testing.T) {
 	}
 	_, out := setupWith(t, "YES\n", true)
 	got := read(t, rc)
-	if strings.Count(got, startMarker) != 1 || !strings.Contains(got, `command -v cryopod >/dev/null 2>&1 && eval "$(cryopod alias)"`) || !strings.HasPrefix(got, "export A=1\n") {
+	if strings.Count(got, startMarker) != 1 || !strings.Contains(got, `if command -v cryopod >/dev/null 2>&1; then eval "$(cryopod alias)"; fi`) || !strings.HasPrefix(got, "export A=1\n") {
 		t.Fatalf("bad file: %q", got)
 	}
 	if !strings.Contains(out, "Add it? [y/N] ") {
@@ -163,5 +164,24 @@ func TestUninstallRemovesOldUnguardedBlock(t *testing.T) {
 	var out bytes.Buffer
 	if uninstallRun(&out) != 0 || read(t, rc) != "a\nb\n" {
 		t.Fatalf("got %q", read(t, rc))
+	}
+}
+
+// The v2.0 block body used &&; uninstall still removes it.
+func TestUninstallRemovesOldAndBlock(t *testing.T) {
+	home := env(t, "/bin/zsh")
+	rc := filepath.Join(home, ".zshrc")
+	os.WriteFile(rc, []byte("a\n"+startMarker+"\ncommand -v cryopod >/dev/null 2>&1 && eval \"$(cryopod alias)\"\n"+endMarker+"\nb\n"), 0o644)
+	var out bytes.Buffer
+	if uninstallRun(&out) != 0 || read(t, rc) != "a\nb\n" {
+		t.Fatalf("got %q", read(t, rc))
+	}
+}
+
+// With cryopod not on PATH the block must leave $? at 0, so a prompt shows no error.
+func TestBlockKeepsStatusZeroWithoutCryopod(t *testing.T) {
+	out, err := exec.Command("/bin/sh", "-c", "PATH=/nonexistent; "+blockText("zsh")+"echo \"status=$?\"").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "status=0" {
+		t.Fatalf("%v %q", err, out)
 	}
 }

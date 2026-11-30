@@ -42,7 +42,8 @@ func aliasRun(args []string, out io.Writer) int {
 }
 
 func blockText(shell string) string {
-	line := `command -v cryopod >/dev/null 2>&1 && eval "$(cryopod alias)"`
+	// if/fi, not &&: with cryopod missing the shell's $? stays 0
+	line := `if command -v cryopod >/dev/null 2>&1; then eval "$(cryopod alias)"; fi`
 	if shell == "fish" {
 		line = "type -q cryopod; and cryopod alias --fish | source"
 	}
