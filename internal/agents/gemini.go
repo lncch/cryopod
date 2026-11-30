@@ -88,7 +88,7 @@ func (g *gemini) Find(p PodView) (*Info, error) {
 			rec = &all[i]
 		}
 	}
-	s, err := pick(fresh, rec, "gemini")
+	s, err := pick(fresh, rec, p.Recorded, func(s geminiSession) string { return s.sid }, "gemini")
 	if err != nil || s == nil {
 		return nil, err
 	}

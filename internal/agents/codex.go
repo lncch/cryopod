@@ -112,7 +112,7 @@ func (c *codex) Find(p PodView) (*Info, error) {
 			rec = &rows[i]
 		}
 	}
-	r, err := pick(fresh, rec, "codex")
+	r, err := pick(fresh, rec, p.Recorded, func(t thread) string { return t.str("id") }, "codex")
 	if err != nil || r == nil {
 		return nil, err
 	}

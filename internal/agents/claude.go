@@ -22,7 +22,7 @@ func newClaude(bin, stateDir string) *claude {
 
 func (c *claude) Find(p PodView) (*Info, error) {
 	home := c.home(p)
-	var d struct {
+	type pidFile struct {
 		PID       int     `json:"pid"`
 		SessionID string  `json:"sessionId"`
 		Name      string  `json:"name"`
@@ -30,15 +30,16 @@ func (c *claude) Find(p PodView) (*Info, error) {
 		UpdatedAt float64 `json:"updatedAt"`
 		Bridge    string  `json:"bridgeSessionId"` // set while Remote Control is on
 	}
+	var d pidFile
 	found := false
 	for _, pid := range append([]int{p.Child}, p.ChildTree...) {
 		data, err := os.ReadFile(filepath.Join(home, "sessions", strconv.Itoa(pid)+".json"))
 		if err != nil {
 			continue
 		}
-		d.PID, d.SessionID = 0, ""
-		if json.Unmarshal(data, &d) == nil && d.PID == pid {
-			found = true
+		var f pidFile // fresh per file, so one file's fields never leak into the next
+		if json.Unmarshal(data, &f) == nil && f.PID == pid {
+			d, found = f, true
 			break
 		}
 	}
@@ -55,11 +56,8 @@ func (c *claude) Find(p PodView) (*Info, error) {
 	if len(logs) == 0 && d.UpdatedAt > 0 {
 		active = epochMs(d.UpdatedAt)
 	}
-	status := d.Status
-	if status == "" {
-		status = "idle"
-	}
-	info := &Info{SID: d.SessionID, Title: d.Name, BusyKnown: true, Busy: status != "idle",
+	// no status field: busy state unknown, so the quiet-output rule decides
+	info := &Info{SID: d.SessionID, Title: d.Name, BusyKnown: d.Status != "", Busy: d.Status != "" && d.Status != "idle",
 		Active: active, Empty: len(logs) == 0}
 	if d.Bridge != "" {
 		info.Pinned, info.PinnedWhy = true, "Remote Control is on (a phone or browser may be attached); run /remote-control and disconnect first"

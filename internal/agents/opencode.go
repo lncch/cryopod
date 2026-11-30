@@ -78,7 +78,7 @@ func (o *opencode) Find(p PodView) (*Info, error) {
 			rec = &rows[i]
 		}
 	}
-	s, err := pick(fresh, rec, "opencode")
+	s, err := pick(fresh, rec, p.Recorded, func(s ocSession) string { return s.ID }, "opencode")
 	if err != nil || s == nil {
 		return nil, err
 	}

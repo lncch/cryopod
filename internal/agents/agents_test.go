@@ -367,3 +367,68 @@ func TestOpenCodeAmbiguousAndMissingBinary(t *testing.T) {
 		t.Fatal(info, err)
 	}
 }
+
+// Pod A was thawed (Started = thaw time, Recorded = A's id); pod B then started in the same
+// folder. A's next freeze must not take B's fresh session for its own.
+func TestRecordedPodRefusesAnotherFreshSession(t *testing.T) {
+	ms := now.UnixMilli()
+	home := codexDB(t, [][]any{
+		{"A", "/w", 0, 0, ms - 3600000, ms, "cli", "", ""},
+		{"B", "/w", 0, 0, ms + 1000, ms + 1000, "cli", "", ""},
+	})
+	x := newCodex("codex", t.TempDir())
+	if info, err := x.Find(PodView{Home: home, Cwd: "/w", Started: now, Recorded: "A"}); !errors.Is(err, ErrAmbiguous) {
+		t.Fatalf("codex: %+v %v", info, err)
+	}
+
+	ghome := t.TempDir()
+	geminiChat(t, ghome, "p1", "/w", "session-a.jsonl", "g-a", now.Add(-time.Hour))
+	geminiChat(t, ghome, "p1", "/w", "session-b.jsonl", "g-b", now.Add(time.Second))
+	if info, err := newGemini("gemini", t.TempDir()).Find(PodView{Home: ghome, Cwd: "/w", Started: now, Recorded: "g-a"}); !errors.Is(err, ErrAmbiguous) {
+		t.Fatalf("gemini: %+v %v", info, err)
+	}
+
+	dir := t.TempDir()
+	o, _ := fakeOpenCode(t, []map[string]any{
+		{"id": "ses_a", "created": ms - 999999, "updated": ms, "directory": dir},
+		{"id": "ses_b", "created": ms + 500, "updated": ms + 900, "directory": dir}})
+	if info, err := o.Find(PodView{Cwd: dir, Started: now, Recorded: "ses_a"}); !errors.Is(err, ErrAmbiguous) {
+		t.Fatalf("opencode: %+v %v", info, err)
+	}
+}
+
+// The recorded session itself showing up as fresh (clock slack) is still this pod's.
+func TestPickRecordedThatIsFresh(t *testing.T) {
+	id := func(s string) string { return s }
+	rec := "A"
+	if got, err := pick([]string{"A"}, &rec, "A", id, "x"); err != nil || *got != "A" {
+		t.Fatal(got, err)
+	}
+	if got, err := pick([]string{"B"}, &rec, "A", id, "x"); !errors.Is(err, ErrAmbiguous) {
+		t.Fatal(got, err)
+	}
+	if got, err := pick([]string{"B"}, nil, "", id, "x"); err != nil || *got != "B" {
+		t.Fatal(got, err)
+	}
+}
+
+// No status field: busy state is unknown, so the quiet-output rule applies instead of "idle".
+func TestClaudeMissingStatusIsUnknown(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "sessions", "3.json"), js(map[string]any{"pid": 3, "sessionId": "s-6"}))
+	info, _ := newClaude("claude", t.TempDir()).Find(PodView{Child: 3, Home: home})
+	if info == nil || info.BusyKnown || info.Busy {
+		t.Fatalf("%+v", info)
+	}
+}
+
+// A pid file for another process must not lend its status or bridge to the matching one.
+func TestClaudePidFilesDoNotLeak(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "sessions", "8.json"), js(map[string]any{"pid": 999, "sessionId": "s-other", "status": "idle", "bridgeSessionId": "session_X", "name": "other"}))
+	write(t, filepath.Join(home, "sessions", "9.json"), js(map[string]any{"pid": 9, "sessionId": "s-9"}))
+	info, _ := newClaude("claude", t.TempDir()).Find(PodView{Child: 5, ChildTree: []int{8, 9}, Home: home})
+	if info == nil || info.SID != "s-9" || info.Pinned || info.BusyKnown || info.Title != "" {
+		t.Fatalf("%+v", info)
+	}
+}

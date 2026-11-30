@@ -128,15 +128,24 @@ func (b *base) Interactive(args []string) bool {
 func (b *base) RecordedID(args []string) string { return "" }
 
 // pick takes the one session born after the pod started; with several it refuses to guess.
-func pick[T any](fresh []T, recorded *T, what string) (*T, error) {
+// A pod with a recorded session id keeps that one: a fresh session with another id may be a
+// second pod's chat in the same folder, so pick refuses rather than resume the wrong chat.
+func pick[T any](fresh []T, recorded *T, recordedID string, id func(T) string, what string) (*T, error) {
 	if len(fresh) > 1 {
 		return nil, fmt.Errorf("%w: %d %s sessions started in this folder since this pod started; cryopod will not guess which one is this pod's",
 			ErrAmbiguous, len(fresh), what)
 	}
+	if recordedID != "" {
+		if len(fresh) == 1 && id(fresh[0]) != recordedID {
+			return nil, fmt.Errorf("%w: another %s session (%s) started in this folder since this pod resumed %s; cryopod will not guess which one is this pod's",
+				ErrAmbiguous, what, id(fresh[0]), recordedID)
+		}
+		return recorded, nil
+	}
 	if len(fresh) == 1 {
 		return &fresh[0], nil
 	}
-	return recorded, nil
+	return nil, nil
 }
 
 // slack lets a session count as new if it began just before the pod's clock started.
