@@ -30,6 +30,8 @@ type Pod struct {
 	Resume   []string  `json:"resume"`
 	WhyAwake string    `json:"why_awake"`
 	Socket   string    `json:"socket"`
+	// IdleSince is when the pod was last used, refreshed on each tick, for list.
+	IdleSince time.Time `json:"idle_since"`
 }
 
 func StateDir() string {

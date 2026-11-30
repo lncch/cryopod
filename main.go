@@ -1,17 +1,9 @@
 package main
 
 import (
-	"fmt"
 	"os"
+
+	"github.com/lncch/cryopod/internal/cli"
 )
 
-const version = "0.2.0-dev"
-
-func main() {
-	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Println("cryopod " + version)
-		return
-	}
-	fmt.Fprintln(os.Stderr, "usage: cryopod version")
-	os.Exit(2)
-}
+func main() { os.Exit(cli.Main(os.Args[1:])) }

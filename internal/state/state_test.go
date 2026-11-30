@@ -25,7 +25,8 @@ func deadPID(t *testing.T) int {
 
 func TestSaveLoadList(t *testing.T) {
 	tmpState(t)
-	me := Pod{ID: os.Getpid(), Agent: "claude", Args: []string{"-x"}, Started: time.Now(), State: "running"}
+	idle := time.Now().Add(-time.Hour).Round(0)
+	me := Pod{ID: os.Getpid(), Agent: "claude", Args: []string{"-x"}, Started: time.Now(), State: "running", IdleSince: idle}
 	dead := Pod{ID: deadPID(t), Agent: "codex"}
 	for _, p := range []Pod{me, dead} {
 		if err := Save(p); err != nil {
@@ -33,7 +34,7 @@ func TestSaveLoadList(t *testing.T) {
 		}
 	}
 	got, err := Load(me.ID)
-	if err != nil || got.Agent != "claude" || len(got.Args) != 1 {
+	if err != nil || got.Agent != "claude" || len(got.Args) != 1 || !got.IdleSince.Equal(idle) {
 		t.Fatalf("Load = %+v, %v", got, err)
 	}
 	ps, err := List()
@@ -49,7 +50,9 @@ func TestSaveLoadList(t *testing.T) {
 	}
 }
 
-func echo(r Request) Reply { return Reply{OK: true, Error: r.Op, Pod: Pod{ID: r.Caller}} }
+func echo(r Request) Reply {
+	return Reply{OK: r.MinIdleSeconds == 60, Error: r.Op, Pod: Pod{ID: r.Caller}}
+}
 
 func TestControlRoundTrip(t *testing.T) {
 	tmpState(t)
@@ -59,7 +62,7 @@ func TestControlRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := Call(id, Request{Op: "freeze", Caller: 7}, 2*time.Second)
+	r, err := Call(id, Request{Op: "freeze", Caller: 7, MinIdleSeconds: 60}, 2*time.Second)
 	if err != nil || !r.OK || r.Error != "freeze" || r.Pod.ID != 7 {
 		t.Fatalf("Call = %+v, %v", r, err)
 	}

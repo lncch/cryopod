@@ -36,9 +36,11 @@ func ensureDir(dir string) error {
 }
 
 type Request struct {
-	Op     string `json:"op"` // freeze | thaw | status
+	Op     string `json:"op"` // freeze | check | thaw | status
 	Force  bool   `json:"force"`
 	Caller int    `json:"caller"`
+	// MinIdleSeconds: freeze or check only if unused this long.
+	MinIdleSeconds float64 `json:"min_idle_seconds"`
 }
 
 type Reply struct {

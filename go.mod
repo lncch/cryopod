@@ -4,7 +4,9 @@ go 1.22
 
 require (
 	github.com/BurntSushi/toml v1.4.0
+	github.com/creack/pty v1.1.24
 	golang.org/x/sys v0.21.0
+	golang.org/x/term v0.21.0
 	modernc.org/sqlite v1.30.2
 )
 
