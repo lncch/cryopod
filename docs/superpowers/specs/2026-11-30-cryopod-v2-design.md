@@ -216,6 +216,34 @@ cryopod version
 - How the unsent-line tracker treats escape sequences (arrow keys, paste), as long as unknown
   input counts as unsent.
 
+## Decisions after the builder check (2026-11-30)
+
+These are the designer's calls, made after a builder review. The owner can override any of them.
+
+1. **Pending approval prompts.** Claude writes `status` values `idle`, `busy`, `waiting`,
+   `blocked` and `shell` (seen in `~/.claude/sessions/*.json` and the 2.1.332 binary). Only
+   `idle` passes, so open dialogs block a freeze. Codex, Gemini and opencode expose no such
+   signal, so **auto-freeze is off by default for them** (`idle_minutes` default 0 for those
+   three). Manual freeze still works. Users can turn auto-freeze on per agent in the config. No
+   terminal emulator inside the pod.
+2. **Adopt safety.** Adopt reads the pane's screen and needs an empty Claude prompt line. Other
+   agents are skipped unless `--include-unverified`.
+3. **herdr keeps seeing pods.** Tested: herdr detects an agent behind an extra PTY only when the
+   pane's foreground process is named like the agent (`exec -a claude script ... claude` was
+   detected with session id and status; plain `script ... claude` was not). So the pod process
+   re-executes itself with `argv[0]` set to the agent's name. herdr starts agents by typing into
+   the pane's shell, so the alias applies there.
+4. **Settings changed inside a session** (`/model`, permission mode, `/add-dir`) are not
+   restored on thaw. Startup flags are kept. Documented under Limits in the README.
+5. **No Apple Developer ID.** Brew and the curl script avoid Gatekeeper. The README tells
+   people who download a release binary in a browser to run `xattr -d com.apple.quarantine`.
+   The builder creates `lncch/homebrew-tap` with `gh` and uses `gh auth token` for goreleaser.
+6. **If time runs short,** cut in this order: demo GIF, tmux adopt (keep herdr), the opencode
+   adapter (ship in v0.2.x). Safety, auto-freeze, any-key thaw and Claude support never get cut.
+7. **"Subagent processes"** means agent binaries (claude, codex, gemini, opencode) running
+   under the agent. They block a freeze like a background shell. MCP servers, language servers
+   and other long-running children do not.
+
 ## Owner actions (not the builder's)
 
 - Sign in to Gemini CLI for its live test.
