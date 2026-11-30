@@ -58,6 +58,16 @@ You keep typing `claude` as before. Only sessions started this way can be frozen
 `cryopod alias` prints the lines if you prefer to edit your shell file yourself.
 `cryopod uninstall` removes what `setup` added.
 
+## Upgrading from v0.1
+
+v0.1 was a Python script. v2 does not see its pods.
+
+1. Quit every v0.1 pod first: type `q` then Enter on a frozen one, or exit the agent.
+2. If `cryopod list` then shows nothing but `~/.local/state/cryopod/pods/` still has
+   `*.json` files from v0.1, delete them. v2 also removes the files of ended pods by itself.
+3. Replace any old `cryopod` script on your PATH (`command -v cryopod` shows where it is)
+   with the v2 binary.
+
 ## Use
 
 Most of the time you do nothing. A pod (the cryopod process around your agent) freezes itself
@@ -66,6 +76,7 @@ when it has been idle and every safety check passes. Press any key in the frozen
 ```sh
 cryopod list                      # every pod: agent, state, memory, idle time
 cryopod freeze 4821               # freeze one pod (the id comes from `list`)
+cryopod freeze 4821 --min-idle 5m # same, for a pod used in the last 20 minutes
 cryopod freeze --idle 3h          # freeze every pod idle for 3 hours or more
 cryopod freeze --idle 3h --dry-run
 cryopod thaw 4821                 # or press any key in the frozen tab
@@ -78,15 +89,23 @@ cryopod adopt                     # move them (herdr and tmux panes)
 
 ```
      ID  AGENT    STATE       MEMORY         IDLE  TITLE / FOLDER
-   4821  claude   awake        412 MB   5 h 12 min  api refactor
-   5133  codex    awake        188 MB   2 h 40 min  fix flaky test
-   6020  claude   frozen         0 MB    1 h 3 min  landing page
-   7311  gemini   awake        240 MB        4 min  docs   (unsent typed text)
+   4821  claude   can freeze  412 MB   5 h 12 min  api refactor
+   5133  codex    awake       188 MB       12 min  fix flaky test   (used 12 min ago)
+   6020  claude   frozen        0 MB    1 h 3 min  landing page
+   7311  gemini   awake       240 MB        4 min  docs   (unsent typed text)
+
+Freezing every 'can freeze' pod frees about 412 MB.
 ```
+
+`can freeze` means every safety check passes now. An awake pod shows why it must stay awake.
+`cryopod freeze <id>` refuses a pod used in the last 20 minutes. Pass `--min-idle 5m` to
+lower that limit, or `--force` to skip the idle and busy checks (see Safety rules).
 
 The key you press to thaw is not lost. cryopod holds it and sends it to the agent once the
 agent is ready. Keys you type meanwhile are queued in order. Press `q` on the frozen screen to
-leave it closed. cryopod then prints the command that opens the chat again.
+leave it closed. cryopod then prints the command that opens the chat again. A `q` closes only
+on its own: if another key follows within 300 ms, or you typed it before the frozen screen
+appeared, it counts as typing and thaws the agent.
 
 `cryopod adopt` stops an agent that is already running in a herdr or tmux pane, then restarts
 it under cryopod with the same chat. It only touches a Claude session whose prompt line is
@@ -127,7 +146,7 @@ cryopod will not freeze a pod unless all of these pass:
 
 | Check | How |
 |---|---|
-| Idle for N minutes | no key and no agent output for N minutes. For Claude, also the session log time |
+| Idle for N minutes | no key and no session log write for N minutes. Agent output also counts when the busy state is unknown (Codex, Gemini, opencode). For Claude, output does not count: a spinner is not use |
 | Agent not working | Claude: its `status` file says `idle`. Others: no output for N minutes |
 | No unsent typed text | cryopod tracks what you typed since the last Enter. Anything it cannot read counts as unsent |
 | No dialog or permission prompt open | Claude: status is not waiting on you. Others: the unsent rule plus quiet output |
@@ -148,13 +167,14 @@ prompt you started with is never sent twice.
 | Agent | Where the session id comes from | Thaw command |
 |---|---|---|
 | claude | `~/.claude/sessions/<pid>.json`, written by Claude Code itself | `claude <opts> --resume <id>` |
-| codex | `threads` table in the newest `~/.codex/state_*.sqlite` | `codex resume <id>` |
+| codex | `threads` table in the newest `~/.codex/state_*.sqlite` | `codex resume <id> <opts>` |
 | gemini | `~/.gemini/tmp/*/chats/session-*.jsonl` | `gemini <opts> --resume <id>` |
 | opencode | `opencode session list --format json` | `opencode <opts> -s <id>` |
 
 Claude is exact: it records which process owns which session. For Codex, Gemini and opencode,
 cryopod looks for the session in the pod's folder that started after the pod did. If two
-sessions match, it refuses to freeze rather than guess. `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
+sessions match, it refuses to freeze rather than guess. After a thaw the pod knows its session
+id, so a newer session in the same folder (another pod's) also makes it refuse. `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
 are respected.
 
 Option parsing reads each agent's own `--help` output, cached per agent version, so new
