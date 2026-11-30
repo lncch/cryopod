@@ -3,6 +3,8 @@
 # Needs DEMO_BIN (dir with cryopod and the fake claude), CLAUDE_CONFIG_DIR, CRYOPOD_STATE, FAKE_LOG in the env.
 # never run a real agent by mistake
 [ "$(command -v claude)" = "$DEMO_BIN/claude" ] || { echo "claude is not the fake one" >&2; exit 1; }
+[ "$(command -v cryopod)" = "$DEMO_BIN/cryopod" ] || { echo "cryopod is not the demo build" >&2; exit 1; }
+[ -n "$CRYOPOD_STATE" ] || { echo "CRYOPOD_STATE is not set" >&2; exit 1; }
 T="tmux -L cryodemo"
 $T kill-server 2>/dev/null
 $T -f /dev/null new-session -d -s d -x 100 -y 28 -c "$PWD" "bash --norc --noprofile"

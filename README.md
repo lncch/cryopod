@@ -23,11 +23,11 @@ Nothing is deleted: every agent already saves the whole conversation to disk as 
                           └───────────────────────────────┘
 ```
 
-Works in Terminal, iTerm2, Ghostty, kitty, VS Code's terminal, tmux and herdr. macOS and Linux.
+Tested in tmux and herdr. Other terminals (Terminal, iTerm2, Ghostty, kitty, VS Code) are not tested yet. macOS and Linux.
 
 ## Install
 
-Pick one.
+Pick one. Brew and the curl script are available from the first release.
 
 ```sh
 brew install lncch/tap/cryopod
@@ -173,7 +173,7 @@ Full notes are in [docs/live-tests.md](docs/live-tests.md).
   session stores. End-to-end tests drive a real pod on a PTY with a fake agent: manual
   freeze, thaw by command, thaw by key with the key delivered, auto-freeze, refusal with
   unsent text, refusal with a background shell, `q`, and window resize.
-- **Claude Code: tested live** (2.1.332, macOS). Freeze with `--force`, thaw by command, thaw
+- **Claude Code: tested live** (2.1.332, macOS). Each check was one run on one machine. Freeze with `--force`, thaw by command, thaw
   by key, and auto-freeze all worked. The chat came back each time. A transcript recount
   showed the first prompt was sent once, never again. Refusal with unsent text worked.
   Remote Control is detected. A `/loop` or scheduled task is not visible from files.
@@ -217,7 +217,7 @@ Facts below come from each project's own README. Check them for newer changes.
 | Unsent typed text | blocks the freeze | kept and restored on wake (needs a Claude Code mod) | blocks sleep in a terminal |
 | Pending `/loop` or cron | not detected for tasks Claude makes. See Limits | blocks sleep | blocks sleep |
 | Remote Control | blocks the freeze | blocks sleep | not stated |
-| Tested live | Claude only | not stated | not stated |
+| Tested | Claude Code live, one run each, one machine. Other agents not live | CI badge, no tested versions stated | Claude Code 2.1.301 to 2.1.311, e2e tests in CI (per its README) |
 
 What they do that cryopod does not:
 
