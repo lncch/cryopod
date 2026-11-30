@@ -312,6 +312,7 @@ func TestQuitLeavesClosed(t *testing.T) {
 	p := startPod(t)
 	p.freezeForce()
 	sid := p.starts()[0]["sid"].(string)
+	p.waitOut("   Press any key to thaw it.   (q: stay closed)\r\n", time.Second)
 	p.write("q")
 	if code := p.waitExit(10 * time.Second); code != 0 {
 		t.Fatalf("exit code %d", code)
@@ -446,4 +447,63 @@ func TestWakeOnFocus(t *testing.T) {
 			t.Fatalf("focus sequence was passed to the agent: %q", in)
 		}
 	}
+}
+
+// The shell after q must not get focus reports: ?1004l comes after the last ?1004h.
+func TestQuitTurnsFocusOff(t *testing.T) {
+	cfg := t.TempDir()
+	os.MkdirAll(filepath.Join(cfg, "cryopod"), 0o700)
+	os.WriteFile(filepath.Join(cfg, "cryopod", "config.toml"), []byte("wake_on_focus = true\n"), 0o600)
+	p := startPod(t, "XDG_CONFIG_HOME="+cfg)
+	p.freezeForce()
+	p.write("q")
+	p.waitExit(10 * time.Second)
+	out := p.out.String()
+	on := strings.LastIndex(out, "\x1b[?1004h")
+	if on < 0 || !strings.Contains(out[on:], "\x1b[?1004l") {
+		t.Fatalf("focus reporting left on after q; output tail: %q", out[max(0, len(out)-300):])
+	}
+}
+
+// A slow tick (here a slow ps) must not hold keys: they reach the agent within 200 ms.
+func TestKeysNotHeldBySlowTick(t *testing.T) {
+	realPS, err := exec.LookPath("ps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := t.TempDir()
+	mark := filepath.Join(slow, "busy")
+	script := "#!/bin/sh\ntouch '" + mark + "'\nsleep 2\nrm -f '" + mark + "'\nexec '" + realPS + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(slow, "ps"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := startPod(t, "CRYOPOD_TICK=1s", "PATH="+slow+":"+filepath.Join(root, "bin")+":"+os.Getenv("PATH"))
+	for _, k := range []string{"a", "b", "c"} {
+		if !waitFor(10*time.Second, func() bool { _, err := os.Stat(mark); return err == nil }) {
+			t.Fatal("the slow ps never ran on a tick")
+		}
+		start := time.Now()
+		p.write(k)
+		for !p.hasInput(k) {
+			if time.Since(start) > 3*time.Second {
+				t.Fatalf("key %q never reached the agent", k)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if d := time.Since(start); d > 200*time.Millisecond {
+			t.Fatalf("key %q took %v to reach the agent during a slow tick", k, d)
+		}
+		for waitFor(0, func() bool { _, err := os.Stat(mark); return err == nil }) {
+			time.Sleep(50 * time.Millisecond) // let this ps finish; the next key waits for a new one
+		}
+	}
+}
+
+func (p *pod) hasInput(s string) bool {
+	for _, e := range p.log() {
+		if e["input"] == s {
+			return true
+		}
+	}
+	return false
 }

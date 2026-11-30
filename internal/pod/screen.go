@@ -56,7 +56,7 @@ func frozenScreen(title, agent string, mb int, at time.Time, focus bool) string 
 	fmt.Fprintf(&b, "\r\n   ❄  %s   (%s)\r\n\r\n", title, agent)
 	fmt.Fprintf(&b, "   Frozen at %s to free memory (about %d MB).\r\n", at.Format("Mon 15:04"), mb)
 	b.WriteString("   Nothing is lost. The whole conversation is saved.\r\n\r\n")
-	b.WriteString("   Press any key to thaw it.   (q: leave it closed)\r\n\r\n   ")
+	b.WriteString("   Press any key to thaw it.   (q: stay closed)\r\n\r\n   ")
 	if focus {
 		b.WriteString(focusOn)
 	}

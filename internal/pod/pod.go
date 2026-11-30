@@ -27,6 +27,7 @@ const (
 	readyMax       = 5 * time.Second
 	termWait       = 20 * time.Second
 	hangupWait     = 10 * time.Second
+	listRefresh    = 5 * time.Minute // with auto-freeze off, ticks only refresh list
 )
 
 func envDuration(key string, def time.Duration) time.Duration {
@@ -67,6 +68,30 @@ type loop struct {
 	thawAt  time.Time
 	bgMin   time.Duration
 	closeIt bool // q on the frozen screen
+	// tick checks read ps and the session store off the loop, so keys never wait on them
+	facts      chan facts
+	gathering  bool
+	lastGather time.Time
+}
+
+// facts is what the safety checks read from outside the pod.
+type facts struct {
+	gen     int // the agent run it describes
+	t       procs.Table
+	info    *agents.Info
+	findErr error
+	err     error // the process table could not be read
+}
+
+// gather touches no loop state, so it can run on any goroutine.
+func gather(a agents.Agent, p state.Pod, gen int) facts {
+	t, err := procs.Snapshot()
+	if err != nil {
+		return facts{gen: gen, err: err}
+	}
+	info, findErr := a.Find(agents.PodView{Child: p.Child, ChildTree: t.Descendants(p.Child), Cwd: p.Cwd,
+		Started: p.Started, Args: p.Args, Recorded: a.RecordedID(p.Args), Home: p.Home})
+	return facts{gen, t, info, findErr, nil}
 }
 
 // Run is the pod: it owns the real terminal (raw mode) until the agent ends or the user quits.
@@ -87,7 +112,7 @@ func Run(a agents.Agent, name string, args []string, cfg config.Config) int {
 		return 1
 	}
 	defer term.Restore(0, old) // also runs on a panic in the loop
-	l := &loop{a: a, name: name, bin: bin, cfg: cfg,
+	l := &loop{a: a, name: name, bin: bin, cfg: cfg, facts: make(chan facts, 1),
 		bgMin: envSeconds("CRYOPOD_BG_SECONDS", 15*time.Second),
 		p:     state.Pod{ID: os.Getpid(), Agent: a.Name(), Bin: bin, Name: name, Cwd: cwd, Home: a.Home()}}
 	defer state.Remove(l.p.ID)
@@ -113,6 +138,11 @@ func (l *loop) run(args []string) int {
 	sigs := make(chan os.Signal, 8)
 	signal.Notify(sigs, syscall.SIGWINCH, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	defer signal.Stop(sigs)
+	defer func() { // q or a signal while frozen: the shell must not get focus reports
+		if l.cur == nil && l.cfg.WakeOnFocus {
+			l.scr.print(focusOff)
+		}
+	}()
 	if err := l.start(args); err != nil {
 		fmt.Fprintf(os.Stderr, "cryopod: start %s: %v\r\n", l.name, err)
 		return 1
@@ -187,6 +217,9 @@ func (l *loop) run(args []string) int {
 			} // SIGINT, SIGQUIT: ignored, so the terminal is never left raw
 		case <-tick.C:
 			l.tick()
+		case f := <-l.facts:
+			l.gathering = false
+			l.tickFacts(f)
 		case m := <-ctl:
 			m.reply <- l.control(m.req)
 		case <-wake:
@@ -265,39 +298,36 @@ func (l *loop) hangup(sig syscall.Signal) int {
 	return 128 + int(sig)
 }
 
-// check runs the safety checks and refreshes what list shows.
-func (l *loop) check(minIdle time.Duration, force bool, caller int) (string, *agents.Info, procs.Table) {
+// evaluate runs the safety checks on f and refreshes what list shows.
+func (l *loop) evaluate(f facts, minIdle time.Duration, force bool, caller int) (string, *agents.Info) {
 	if l.waking {
-		return "the agent is starting", nil, nil
+		return "the agent is starting", nil
 	}
-	t, err := procs.Snapshot()
-	if err != nil {
-		return "cannot read the process table: " + err.Error(), nil, nil
+	if f.err != nil {
+		return "cannot read the process table: " + f.err.Error(), nil
 	}
-	child := l.p.Child
-	info, findErr := l.a.Find(agents.PodView{Child: child, ChildTree: t.Descendants(child), Cwd: l.p.Cwd,
-		Started: l.p.Started, Args: l.p.Args, Recorded: l.a.RecordedID(l.p.Args), Home: l.p.Home})
+	child, t := l.p.Child, f.t
 	anc := map[int]bool{}
 	if caller > 0 {
 		anc = t.Ancestors(caller)
 	}
-	in := SafetyInput{Info: info, FindErr: findErr, Unsent: l.u.Pending(), LastKey: l.lastKey,
+	in := SafetyInput{Info: f.info, FindErr: f.findErr, Unsent: l.u.Pending(), LastKey: l.lastKey,
 		LastOutput: time.Unix(0, l.lastOut.Load()), IdleFor: minIdle,
 		BusyShells: t.BusyShells(child, l.bgMin), AgentChildren: t.AgentChildren(child, agents.Names()),
 		CallerIsDescendant: anc[child] || anc[l.p.ID], LoopPending: l.loopPinned, Force: force, Now: time.Now()}
 	why := Check(in)
 	l.p.MB, l.p.IdleSince = t.TreeMB(child), IdleRef(in)
-	if info != nil {
-		l.p.SID, l.p.Title = info.SID, printable(info.Title)
+	if f.info != nil {
+		l.p.SID, l.p.Title = f.info.SID, printable(f.info.Title)
 	}
-	return why, info, t
+	return why, f.info
 }
 
-// freeze stops the agent if every check passes; it returns why not otherwise.
-func (l *loop) freeze(minIdle time.Duration, force bool, caller int) string {
-	why, info, t := l.check(minIdle, force, caller)
+// freezeWith stops the agent if every check passes on f; it returns why not otherwise.
+func (l *loop) freezeWith(f facts, minIdle time.Duration, force bool, caller int) string {
+	why, info := l.evaluate(f, minIdle, force, caller)
 	if why == "" {
-		why = l.stopAgent(*info, t.TreeMB(l.p.Child))
+		why = l.stopAgent(*info, l.p.MB)
 	}
 	if l.cur != nil {
 		l.p.WhyAwake = why
@@ -335,7 +365,7 @@ func (l *loop) thaw(keys []byte) error {
 	}
 	l.scr.print(clear)
 	if err := l.start(l.p.Resume[1:]); err != nil {
-		l.scr.print(fmt.Sprintf("\r\n   Could not start %s: %v\r\n   Press any key to try again.   (q: leave it closed)\r\n\r\n   ", l.name, err))
+		l.scr.print(fmt.Sprintf("\r\n   Could not start %s: %v\r\n   Press any key to try again.   (q: stay closed)\r\n\r\n   ", l.name, err))
 		return err
 	}
 	l.u.Reset()
@@ -344,15 +374,28 @@ func (l *loop) thaw(keys []byte) error {
 	return nil
 }
 
+// tick starts a check in the background; tickFacts acts on it in the loop.
 func (l *loop) tick() {
-	if l.cur == nil || l.waking {
+	if l.cur == nil || l.waking || l.gathering {
 		return
+	}
+	if l.cfg.IdleMinutes <= 0 && time.Since(l.lastGather) < listRefresh {
+		return
+	}
+	l.gathering, l.lastGather = true, time.Now()
+	a, p, gen := l.a, l.p, l.gen
+	go func() { l.facts <- gather(a, p, gen) }()
+}
+
+func (l *loop) tickFacts(f facts) {
+	if f.gen != l.gen || l.cur == nil {
+		return // the agent changed meanwhile
 	}
 	if l.cfg.IdleMinutes > 0 {
-		l.freeze(time.Duration(l.cfg.IdleMinutes*float64(time.Minute)), false, 0)
+		l.freezeWith(f, time.Duration(l.cfg.IdleMinutes*float64(time.Minute)), false, 0)
 		return
 	}
-	l.p.WhyAwake, _, _ = l.check(defaultMinIdle, false, 0)
+	l.p.WhyAwake, _ = l.evaluate(f, defaultMinIdle, false, 0)
 	l.save()
 }
 
@@ -365,11 +408,12 @@ func (l *loop) control(r state.Request) state.Reply {
 		if l.cur == nil {
 			return fail("already frozen")
 		}
+		f := gather(l.a, l.p, l.gen) // a manual freeze may block keys; it ends in a frozen screen anyway
 		var why string
 		if r.Op == "check" {
-			why, _, _ = l.check(minIdle, r.Force, r.Caller)
+			why, _ = l.evaluate(f, minIdle, r.Force, r.Caller)
 		} else {
-			why = l.freeze(minIdle, r.Force, r.Caller)
+			why = l.freezeWith(f, minIdle, r.Force, r.Caller)
 		}
 		if why != "" {
 			return fail(why)
