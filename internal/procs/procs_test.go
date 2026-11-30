@@ -89,13 +89,34 @@ func TestParseEtime(t *testing.T) {
 	}
 }
 
+// TestHelperSleep is not a real test: TestAgentChildren runs a copy of this
+// test binary named "claude", and this function makes that copy sleep.
+func TestHelperSleep(t *testing.T) {
+	if os.Getenv("CRYOPOD_HELPER_SLEEP") != "1" {
+		return
+	}
+	time.Sleep(30 * time.Second)
+	os.Exit(0)
+}
+
 func TestAgentChildren(t *testing.T) {
-	// A copied /bin/sleep is killed by macOS code signing, so a symlink is used.
-	bin := filepath.Join(t.TempDir(), "claude")
-	if err := os.Symlink("/bin/sleep", bin); err != nil {
+	// A process named "claude" that only sleeps. A symlink to /bin/sleep does not
+	// work everywhere: multicall coreutils (Ubuntu 26.04) exits when called as
+	// "claude". A copy of this Go test binary runs anywhere.
+	self, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	c := start(t, bin, "30")
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(bin, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CRYOPOD_HELPER_SLEEP", "1")
+	c := start(t, bin, "-test.run=^TestHelperSleep$")
 	time.Sleep(200 * time.Millisecond)
 	tb, err := Snapshot()
 	if err != nil {
