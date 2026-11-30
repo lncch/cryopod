@@ -1,6 +1,8 @@
 package adopt
 
 import (
+	"bytes"
+	"errors"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -14,6 +16,10 @@ var tmuxMux = mux{
 	name: "tmux",
 	panes: func(t procs.Table) ([]pane, error) {
 		out, err := exec.Command("tmux", "list-panes", "-a", "-F", "#{pane_id} #{pane_pid} #{pane_current_path}").Output()
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && bytes.Contains(ee.Stderr, []byte("no server running")) {
+			return nil, nil // no tmux server means no tmux panes
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -52,7 +58,7 @@ var tmuxMux = mux{
 		return res, nil
 	},
 	read: func(id string) (string, error) {
-		out, err := exec.Command("tmux", "capture-pane", "-pt", id).Output()
+		out, err := exec.Command("tmux", "capture-pane", "-e", "-p", "-t", id).Output()
 		return string(out), err
 	},
 	typ: func(id, cmd string) error {

@@ -57,14 +57,14 @@ func setup(t *testing.T) env {
 case "$1 $2" in
 "agent list") cat "$FIX/agents.json" ;;
 "pane process-info") cat "$FIX/pi_$4.json" ;;
-"pane read") cat "$FIX/screen_$3" ;;
+"pane read") [ "$4 $5 $6 $7" = "--source visible --format ansi" ] || exit 2; cat "$FIX/screen_$3" ;;
 *) echo "$@" >> "$FIX/log" ;;
 esac
 `)
 	write("tmux", `#!/bin/sh
 case "$1" in
 list-panes) cat "$FIX/tmux_panes" ;;
-capture-pane) cat "$FIX/screen_$3" ;;
+capture-pane) [ "$2 $3 $4" = "-e -p -t" ] || exit 2; cat "$FIX/screen_$5" ;;
 *) echo "$@" >> "$FIX/log" ;;
 esac
 `)
@@ -248,7 +248,7 @@ func TestTypeFailureShowsCommand(t *testing.T) {
 	infoFor(map[int]*agents.Info{pid: idle("S")}) // Apply re-checks the session before it stops the agent
 	e.file(t, "screen_%3", "❯\n")
 	// tmux fake fails everything; capture-pane must work for the recheck, so use a script that fails only send-keys
-	e.file(t, "tmux", "#!/bin/sh\ncase \"$1\" in capture-pane) cat \"$FIX/screen_$3\" ;; *) exit 1 ;; esac\n")
+	e.file(t, "tmux", "#!/bin/sh\ncase \"$1\" in capture-pane) cat \"$FIX/screen_$5\" ;; *) exit 1 ;; esac\n")
 	os.Chmod(filepath.Join(e.dir, "tmux"), 0o755)
 	var out bytes.Buffer
 	c := Candidate{Mux: "tmux", Pane: "%3", PID: pid, Agent: "claude", Command: "/opt/cryopod run claude --resume S"}
@@ -479,5 +479,88 @@ func TestPlainTabsSkipPods(t *testing.T) {
 		if x.PID == c.Process.Pid {
 			t.Fatalf("pod listed as a plain tab: %+v", x)
 		}
+	}
+}
+
+func TestPromptFaintSuggestion(t *testing.T) {
+	cases := []struct {
+		name, line string
+		empty      bool
+	}{
+		{"real capture", "❯\u00a0\x1b[0m\x1b[2mrelease 0.3.8\x1b[0m", true},
+		{"normal text after nbsp", "❯\u00a0half typed", false},
+		{"faint then normal char", "❯\u00a0\x1b[2msugg\x1b[0mx", false},
+		{"nbsp alone", "❯\u00a0", true},
+		{"normal space", "❯ ", true},
+		{"combined 0;2", "❯\u00a0\x1b[0;2mhint\x1b[0m", true},
+		{"2 with color", "❯ \x1b[2;38;5;244mhint\x1b[m", true},
+		{"38;2 rgb is not faint", "❯ \x1b[38;2;1;2;3mtext", false},
+		{"reset by 22 then text", "❯ \x1b[2mhint\x1b[22mtext", false},
+		{"bare reset then text", "❯ \x1b[2m\x1b[mtext", false},
+		{"permission dialog", "❯ 1. Yes", false},
+		{"unknown escape after prompt", "❯ \x1b[2m\x1bXhint", false},
+		{"other CSI ignored", "❯ \x1b[2m\x1b[?25lhint\x1b[0m", true},
+		{"OSC ignored", "❯ \x1b[2m\x1b]0;title\x07hint", true},
+	}
+	for _, c := range cases {
+		screen := history + rule + "\n" + c.line + "\n" + rule + "\n  ? for shortcuts\n"
+		if got := promptEmpty(screen); got != c.empty {
+			t.Errorf("%s: got %v", c.name, got)
+		}
+		// tmux -e colours the border lines too; the box must still be found
+		colored := history + "\x1b[2m" + rule + "\x1b[0m\n" + c.line + "\n\x1b[2m" + rule + "\x1b[0m\n"
+		if got := promptEmpty(colored); got != c.empty {
+			t.Errorf("%s (coloured borders): got %v", c.name, got)
+		}
+	}
+}
+
+func TestNoTmuxServerIsSilent(t *testing.T) {
+	e := setup(t)
+	e.file(t, "tmux", "#!/bin/sh\necho 'no server running on /tmp/tmux-501/default' >&2\nexit 1\n")
+	os.Chmod(filepath.Join(e.dir, "tmux"), 0o755)
+	e.file(t, "agents.json", `{"id":"x","result":{"agents":[]}}`)
+	r, w, _ := os.Pipe()
+	old := os.Stderr
+	os.Stderr = w
+	_, err := Find()
+	os.Stderr = old
+	w.Close()
+	var buf bytes.Buffer
+	buf.ReadFrom(r)
+	if err != nil || buf.Len() != 0 {
+		t.Errorf("err=%v stderr=%q", err, buf.String())
+	}
+	// other tmux failures still report
+	e.file(t, "tmux", "#!/bin/sh\necho 'boom' >&2\nexit 1\n")
+	os.Chmod(filepath.Join(e.dir, "tmux"), 0o755)
+	if _, err := tmuxMux.panes(nil); err == nil {
+		t.Error("other tmux failure must still be an error")
+	}
+}
+
+func TestCryopodCmdPrefersStablePath(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(exe)
+	dir := t.TempDir()
+	link := filepath.Join(dir, "cryopod")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	if got := absCryopod(); got != shellQuote(link) {
+		t.Errorf("got %s want %s", got, shellQuote(link))
+	}
+	// a different cryopod on PATH is not this executable: keep the resolved path
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "cryopod"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", other+":/usr/bin:/bin")
+	if got := absCryopod(); got != shellQuote(real) {
+		t.Errorf("got %s want %s", got, shellQuote(real))
 	}
 }

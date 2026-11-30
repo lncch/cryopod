@@ -12,9 +12,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lncch/cryopod/internal/agents"
 	"github.com/lncch/cryopod/internal/pod"
@@ -80,13 +83,85 @@ func absCryopod() string {
 	if r, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = r
 	}
+	// Prefer the PATH entry (e.g. /opt/homebrew/bin/cryopod) when it is this same file: the
+	// resolved path (a Cellar/<version> dir) disappears on `brew upgrade`.
+	if lp, err := exec.LookPath("cryopod"); err == nil {
+		if abs, err := filepath.Abs(lp); err == nil {
+			if r, err := filepath.EvalSymlinks(abs); err == nil && r == exe {
+				exe = abs
+			}
+		}
+	}
 	return shellQuote(exe)
 }
 
 var (
-	emptyPrompt = regexp.MustCompile(`^\s*[│|]?\s*❯\s*[│|]?\s*$`)
-	anyPrompt   = regexp.MustCompile(`^\s*[│|]?\s*❯`)
+	anyPrompt = regexp.MustCompile(`^\s*[│|]?\s*❯`)
+	ansiSeq   = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)`)
 )
+
+func stripANSI(s string) string { return ansiSeq.ReplaceAllString(s, "") }
+
+// emptyAfterPrompt: after the first ❯ of a raw (coloured) line, every visible character is
+// whitespace (U+00A0 too), a box edge, or drawn faint (SGR 2: Claude's suggested next prompt).
+// Anything unparseable after the prompt counts as typed text.
+func emptyAfterPrompt(raw string) bool {
+	faint, seen := false, false
+	for i := 0; i < len(raw); {
+		if raw[i] == 0x1b {
+			loc := ansiSeq.FindStringIndex(raw[i:])
+			if loc == nil || loc[0] != 0 {
+				return !seen // unknown escape: typed if after the prompt
+			}
+			seq := raw[i : i+loc[1]]
+			i += loc[1]
+			if seq[1] == '[' && seq[len(seq)-1] == 'm' {
+				var ok bool
+				if faint, ok = sgrFaint(seq[2:len(seq)-1], faint); !ok && seen {
+					return false
+				}
+			}
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(raw[i:])
+		i += n
+		switch {
+		case !seen:
+			seen = r == '❯'
+		case unicode.IsSpace(r) || r == '│' || r == '|' || faint:
+		default:
+			return false
+		}
+	}
+	return seen
+}
+
+// sgrFaint applies one SGR parameter list to the faint state; ok is false for a parameter it cannot read.
+func sgrFaint(params string, faint bool) (bool, bool) {
+	f := strings.Split(params, ";")
+	for i := 0; i < len(f); i++ {
+		if f[i] == "" {
+			f[i] = "0"
+		}
+		n, err := strconv.Atoi(f[i])
+		if err != nil {
+			return faint, false
+		}
+		switch n {
+		case 0, 22:
+			faint = false
+		case 2:
+			faint = true
+		case 38, 48, 58: // extended colour: skip its arguments (38;5;n or 38;2;r;g;b)
+			if i+1 < len(f) && f[i+1] == "5" {
+				i += 2
+			} else {
+				i += 4
+			}
+		}
+	}
+	return faint, true
+}
 
 func isBorder(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "───") }
 
@@ -94,7 +169,11 @@ func isBorder(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "�
 // border lines when there are two. Scrollback prompt lines (past messages) are ignored.
 // A permission dialog ("❯ 1. Yes") makes the last prompt line non-empty, so it skips.
 func promptEmpty(screen string) bool {
-	lines := strings.Split(screen, "\n")
+	raw := strings.Split(screen, "\n")
+	lines := make([]string, len(raw))
+	for i, l := range raw {
+		lines[i] = stripANSI(l)
+	}
 	var borders []int
 	for i, l := range lines {
 		if isBorder(l) {
@@ -107,7 +186,7 @@ func promptEmpty(screen string) bool {
 	}
 	for i := hi - 1; i >= lo; i-- {
 		if anyPrompt.MatchString(lines[i]) {
-			return emptyPrompt.MatchString(lines[i])
+			return emptyAfterPrompt(raw[i])
 		}
 	}
 	return false

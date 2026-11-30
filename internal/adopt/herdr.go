@@ -72,7 +72,7 @@ var herdrMux = mux{
 		return out, nil
 	},
 	read: func(id string) (string, error) {
-		out, err := exec.Command("herdr", "pane", "read", id).Output()
+		out, err := exec.Command("herdr", "pane", "read", id, "--source", "visible", "--format", "ansi").Output()
 		return string(out), err
 	},
 	typ: func(id, cmd string) error {
