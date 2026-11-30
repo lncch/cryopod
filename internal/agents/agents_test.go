@@ -275,3 +275,83 @@ func TestInteractiveAndRecorded(t *testing.T) {
 		t.Fatal("registry")
 	}
 }
+
+func geminiChat(t *testing.T, home, proj, cwd, file, sid string, start time.Time) {
+	write(t, filepath.Join(home, "tmp", proj, ".project_root"), cwd)
+	write(t, filepath.Join(home, "tmp", proj, "chats", file), js(map[string]any{"sessionId": sid, "startTime": start.UTC().Format("2006-01-02T15:04:05.000Z"), "kind": "main"})+"\n")
+}
+
+func TestGeminiIgnoresOldSessionAndFallsBackToRecorded(t *testing.T) {
+	home := t.TempDir()
+	geminiChat(t, home, "p1", "/w", "session-old.jsonl", "g-old", now.Add(-time.Hour))
+	geminiChat(t, home, "p1", "/w", "session-new.jsonl", "g-new", now.Add(time.Second))
+	g := newGemini("gemini", t.TempDir())
+	info, err := g.Find(PodView{Home: home, Cwd: "/w", Started: now})
+	if err != nil || info == nil || info.SID != "g-new" {
+		t.Fatal(info, err)
+	}
+	// only the old one exists: not new, and not recorded -> nothing
+	home2 := t.TempDir()
+	geminiChat(t, home2, "p1", "/w", "session-old.jsonl", "g-old", now.Add(-time.Hour))
+	if info, err := g.Find(PodView{Home: home2, Cwd: "/w", Started: now}); info != nil || err != nil {
+		t.Fatal(info, err)
+	}
+	if info, _ := g.Find(PodView{Home: home2, Cwd: "/w", Started: now, Recorded: "g-old"}); info == nil || info.SID != "g-old" {
+		t.Fatal(info)
+	}
+}
+
+func TestGeminiAmbiguousAndMissingHome(t *testing.T) {
+	home := t.TempDir()
+	geminiChat(t, home, "p1", "/w", "session-a.jsonl", "g-a", now.Add(time.Second))
+	geminiChat(t, home, "p1", "/w", "session-b.jsonl", "g-b", now.Add(2*time.Second))
+	g := newGemini("gemini", t.TempDir())
+	if _, err := g.Find(PodView{Home: home, Cwd: "/w", Started: now}); !errors.Is(err, ErrAmbiguous) {
+		t.Fatal(err)
+	}
+	if info, err := g.Find(PodView{Home: filepath.Join(t.TempDir(), "none"), Cwd: "/w", Started: now}); info != nil || err != nil {
+		t.Fatal(info, err)
+	}
+}
+
+func fakeOpenCode(t *testing.T, rows []map[string]any) (*opencode, string) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "opencode")
+	write(t, fake, "#!/bin/sh\ncat <<'X'\n"+js(rows)+"\nX\n")
+	os.Chmod(fake, 0o755)
+	a := newOpenCode(fake, t.TempDir())
+	fixture(a, yargsHelp, "opencode")
+	return a, dir
+}
+
+func TestOpenCodeFiltersFolderAndAge(t *testing.T) {
+	ms := now.UnixMilli()
+	other := t.TempDir()
+	a, dir := fakeOpenCode(t, []map[string]any{
+		{"id": "ses_other", "created": ms + 500, "updated": ms + 900, "directory": other},
+		{"id": "ses_old", "created": ms - 999999, "updated": ms, "directory": other},
+	})
+	// rows are in another folder only: nothing for this pod
+	if info, err := a.Find(PodView{Cwd: dir, Started: now}); info != nil || err != nil {
+		t.Fatal(info, err)
+	}
+	a, dir = fakeOpenCode(t, []map[string]any{{"id": "ses_old", "created": ms - 999999, "updated": ms}, {"id": "ses_x", "created": ms + 1, "directory": other}})
+	if info, err := a.Find(PodView{Cwd: dir, Started: now}); info != nil || err != nil {
+		t.Fatal(info, err)
+	}
+}
+
+func TestOpenCodeAmbiguousAndMissingBinary(t *testing.T) {
+	ms := now.UnixMilli()
+	dir := t.TempDir()
+	a, _ := fakeOpenCode(t, []map[string]any{
+		{"id": "a", "created": ms + 100, "directory": dir}, {"id": "b", "created": ms + 200, "directory": dir}})
+	if _, err := a.Find(PodView{Cwd: dir, Started: now}); !errors.Is(err, ErrAmbiguous) {
+		t.Fatal(err)
+	}
+	m := newOpenCode(filepath.Join(t.TempDir(), "missing"), t.TempDir())
+	fixture(m, yargsHelp, "opencode")
+	if info, err := m.Find(PodView{Cwd: dir, Started: now}); info != nil || err != nil {
+		t.Fatal(info, err)
+	}
+}
