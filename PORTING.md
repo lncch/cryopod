@@ -120,7 +120,8 @@ and written by a 60-line reader/writer.
   relative path relative. `look_path` returns absolute paths in the normal case, so the keys match.
 - **Help timeout.** Same 30 s and 1 s output grace as Go; on timeout the child is killed, not
   its process group (as Go).
-- **`Descendants`** has no cycle guard, like Go (`ps` never reports one except pid 0).
+- **`Descendants` cycle guard added** (a bug fix). Go v0.2.1 looped forever on a cycle, such as
+  pid 0 with ppid 0 on macOS; the Rust walk skips pids it has seen (`descendants_survive_cycles`).
 - **Dead-code expectation.** `help.rs` and `procs/mod.rs` carry a module-level
   `cfg_attr(not(test), expect(dead_code))`: their callers (adapters, list, freeze, adopt) arrive
   in Tasks 5-9. Remove it as each caller lands (the build then names what is still unused).

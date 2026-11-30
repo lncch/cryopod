@@ -74,10 +74,14 @@ impl Table {
         }
         let mut out = Vec::new();
         let mut todo = vec![pid];
+        // A cycle (pid 0 is its own parent on macOS) must end the walk, not repeat it.
+        let mut seen = HashSet::from([pid]);
         while let Some(n) = todo.pop() {
             for &c in kids.get(&n).into_iter().flatten() {
-                out.push(c);
-                todo.push(c);
+                if seen.insert(c) {
+                    out.push(c);
+                    todo.push(c);
+                }
             }
         }
         out
@@ -124,6 +128,7 @@ impl Table {
 mod tests {
     use super::*;
     use crate::testutil::{Group, TempDir};
+    use std::collections::HashSet;
     use std::fs;
     use std::os::unix::fs::MetadataExt;
     use std::process::Command;
@@ -136,6 +141,31 @@ mod tests {
 
     fn parent() -> i32 {
         i32::try_from(std::os::unix::process::parent_id()).unwrap()
+    }
+
+    fn row(pid: i32, parent: i32) -> (i32, Proc) {
+        let p = Proc {
+            pid,
+            ppid: parent,
+            uid: 0,
+            rss_kb: 1024,
+            elapsed: Duration::ZERO,
+            comm: String::new(),
+            args: String::new(),
+        };
+        (pid, p)
+    }
+
+    #[test]
+    fn descendants_survive_cycles() {
+        // pid 0 is its own parent; 1 and 2 are each other's parent; 3 hangs off 2.
+        let tb = Table([row(0, 0), row(1, 2), row(2, 1), row(3, 2)].into());
+        assert_eq!(tb.descendants(0), Vec::<i32>::new());
+        let mut d = tb.descendants(1);
+        d.sort_unstable();
+        assert_eq!(d, [2, 3]);
+        assert_eq!(tb.tree_mb(1), 3);
+        assert_eq!(tb.ancestors(3), HashSet::from([2, 3]));
     }
 
     #[test]
