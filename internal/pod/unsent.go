@@ -35,8 +35,9 @@ type Unsent struct {
 }
 
 // An open OSC/DCS counts as pending: a real Alt+] swallows later typing.
+// So does an open CSI or mouse report: ESC [ 1 2 may be typed text the parser holds.
 func (u *Unsent) Pending() bool {
-	return u.count > 0 || u.dirty || u.st == sOSC || u.st == sOSCEs
+	return u.count > 0 || u.dirty || u.st == sOSC || u.st == sOSCEs || u.st == sCSI || u.st == sMouse
 }
 
 // Reset clears the typed-text state. Lines already submitted stay in TakeSent.

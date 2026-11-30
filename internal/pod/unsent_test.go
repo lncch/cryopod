@@ -47,6 +47,9 @@ var unsentCases = []struct {
 	{"\x1bPabc\x03", false},
 	{"\x1b\r", false},
 	{"\x1bx", true},
+	{"\x1b[12", true},  // open CSI may hold typed digits
+	{"\x1b[", true},    // open CSI
+	{"\x1b[M a", true}, // open mouse report
 }
 
 func TestUnsent(t *testing.T) {
