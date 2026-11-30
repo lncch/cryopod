@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-const Version = "0.2.0-dev"
+// Version is set at release time via ldflags.
+var Version = "0.2.0-dev"
 
 const usage = `usage:
   cryopod run <agent> [args]        start an agent in a pod

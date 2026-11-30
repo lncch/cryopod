@@ -1,0 +1,25 @@
+version: 2
+project_name: cryopod
+builds:
+  - main: .
+    binary: cryopod
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [arm64, amd64]
+    ldflags:
+      - -s -w -X github.com/lncch/cryopod/internal/cli.Version={{.Version}}
+archives:
+  - formats: [tar.gz]
+    name_template: "cryopod_{{.Version}}_{{.Os}}_{{.Arch}}"
+checksum:
+  name_template: checksums.txt
+brews:
+  - name: cryopod
+    repository:
+      owner: lncch
+      name: homebrew-tap
+    homepage: https://github.com/lncch/cryopod
+    description: Freeze idle AI coding agent sessions to free memory, thaw them later with the same chat
+    license: MIT
+    test: |
+      system "#{bin}/cryopod", "version"
