@@ -105,3 +105,12 @@ func TestAgentChildren(t *testing.T) {
 		t.Fatal("claude child not found")
 	}
 }
+
+func TestTrimDeleted(t *testing.T) {
+	if got := trimDeleted("/usr/bin/cryopod (deleted)"); got != "/usr/bin/cryopod" {
+		t.Error(got)
+	}
+	if got := trimDeleted("/usr/bin/cryopod"); got != "/usr/bin/cryopod" {
+		t.Error(got)
+	}
+}

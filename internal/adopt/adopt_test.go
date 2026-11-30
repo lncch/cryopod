@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lncch/cryopod/internal/agents"
+	"github.com/lncch/cryopod/internal/procs"
 )
 
 const claudeHelp = `Usage: claude [options] [command] [prompt]
@@ -68,7 +69,7 @@ capture-pane) cat "$FIX/screen_$3" ;;
 esac
 `)
 	old := cryopodCmd
-	cryopodCmd = func() string { return "cryopod" }
+	cryopodCmd = func() string { return "/opt/cryopod" }
 	t.Cleanup(func() {
 		cryopodCmd = old
 		findInfo = func(a agents.Agent, v agents.PodView) (*agents.Info, error) { return a.Find(v) }
@@ -130,13 +131,13 @@ func TestHerdrCandidates(t *testing.T) {
 	infoFor(map[int]*agents.Info{p1: idle("S1"), p2: {SID: "S2", BusyKnown: true, Busy: true, Active: time.Now().Add(-time.Hour)}, p3: idle("S3")})
 	e.file(t, "screen_w1:p1", "some output\n│ ❯ │\n")
 	e.file(t, "screen_w1:p2", "❯\n")
-	e.file(t, "screen_w1:p3", "output\n❯ hello\n❯\n")
+	e.file(t, "screen_w1:p3", history+rule+"\n❯ hello\n"+rule+"\n")
 	cs, err := Find()
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := byPane(cs)
-	if c := m["w1:p1"]; c.Skip != "" || c.Command != "cryopod run claude --resume S1" || c.PID != p1 || c.Mux != "herdr" {
+	if c := m["w1:p1"]; c.Skip != "" || c.Command != "/opt/cryopod run claude --resume S1" || c.PID != p1 || c.Mux != "herdr" {
 		t.Errorf("p1: %+v", c)
 	}
 	if c := m["w1:p2"]; c.Skip != "the agent is busy" {
@@ -166,6 +167,92 @@ func TestSkipRules(t *testing.T) {
 	}
 	if !promptEmpty("x\n| ❯\n") || promptEmpty("no prompt here") || promptEmpty("❯\n❯ hi") {
 		t.Error("promptEmpty")
+	}
+}
+
+const rule = "──────────────────────────────"
+
+const history = "❯ reply with only the word: pineapple\n\n⏺ pineapple\n\n✻ Crunched for 3s\n\n"
+
+func TestPromptRealCaptures(t *testing.T) {
+	status := "\n  ? for shortcuts\n  Opus  ctx 12%\n"
+	cases := []struct {
+		name, screen string
+		empty        bool
+	}{
+		{"empty box with history", history + rule + "\n❯ \n" + rule + status, true},
+		{"draft in box", history + rule + "\n❯ half typed\n" + rule + status, false},
+		{"permission dialog", history + "Do you want to proceed?\n❯ 1. Yes\n  2. No\n", false},
+		{"permission dialog in box", history + rule + "\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n" + rule + status, false},
+		{"no border, history then empty", history + "❯ \n", true},
+	}
+	for _, c := range cases {
+		if got := promptEmpty(c.screen); got != c.empty {
+			t.Errorf("%s: got %v", c.name, got)
+		}
+	}
+}
+
+func TestPlainTerminalTab(t *testing.T) {
+	e := setup(t)
+	pid := agent(t, "--model", "opus")
+	e.file(t, "agents.json", `{"id":"x","result":{"agents":[]}}`)
+	e.file(t, "tmux_panes", "")
+	infoFor(map[int]*agents.Info{pid: idle("P1")})
+	old := inMuxOrAgent
+	inMuxOrAgent = func(procs.Table, int) bool { return false } // the test itself runs under herdr and claude
+	defer func() { inMuxOrAgent = old }()
+	cs, _ := Find()
+	var got *Candidate
+	for i, c := range cs {
+		if c.PID == pid {
+			got = &cs[i]
+		}
+	}
+	if got == nil || got.Mux != "terminal" || got.Skip != PlainTab || got.Command != "/opt/cryopod run claude --model opus --resume P1" {
+		t.Fatalf("%+v", got)
+	}
+	var out bytes.Buffer
+	Report([]Candidate{*got}, false, false, &out)
+	if !strings.Contains(out.String(), "Plain terminal tabs") || !strings.Contains(out.String(), got.Command) || e.log() != "" {
+		t.Errorf("out: %s log %q", out.String(), e.log())
+	}
+	if Apply(*got) == nil {
+		t.Error("Apply must refuse a plain tab")
+	}
+}
+
+func TestControlCharsSkip(t *testing.T) {
+	e := setup(t)
+	pid := agent(t, "--append-system-prompt", "a\x1bb")
+	herdrFixtures(t, e, map[string]int{"w": pid})
+	e.file(t, "pi_w.json", fmt.Sprintf(`{"id":"x","result":{"process_info":{"foreground_processes":[{"pid":%d,"argv0":"claude","argv":["claude","--append-system-prompt","a\u001bb"],"cwd":"/w"}]}}}`, pid))
+	infoFor(map[int]*agents.Info{pid: idle("S")})
+	e.file(t, "screen_w", "❯\n")
+	cs, _ := Find()
+	if s := byPane(cs)["w"].Skip; s != "arguments contain control characters" {
+		t.Errorf("skip %q", s)
+	}
+}
+
+func TestDefaultCommandIsAbsolute(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	if got := absCryopod(); !strings.HasPrefix(got, "/") && !strings.HasPrefix(got, "'/") {
+		t.Errorf("not absolute: %s", got)
+	}
+}
+
+func TestTypeFailureShowsCommand(t *testing.T) {
+	e := setup(t)
+	pid := agent(t)
+	e.file(t, "screen_%3", "❯\n")
+	// tmux fake fails everything; capture-pane must work for the recheck, so use a script that fails only send-keys
+	e.file(t, "tmux", "#!/bin/sh\ncase \"$1\" in capture-pane) cat \"$FIX/screen_$3\" ;; *) exit 1 ;; esac\n")
+	os.Chmod(filepath.Join(e.dir, "tmux"), 0o755)
+	var out bytes.Buffer
+	c := Candidate{Mux: "tmux", Pane: "%3", PID: pid, Agent: "claude", Command: "/opt/cryopod run claude --resume S"}
+	if code := Report([]Candidate{c}, false, false, &out); code != 1 || !strings.Contains(out.String(), "agent stopped; type this yourself: /opt/cryopod run claude --resume S") {
+		t.Errorf("code %d out %s", code, out.String())
 	}
 }
 
@@ -228,12 +315,18 @@ func TestTmuxApply(t *testing.T) {
 	e.file(t, "tmux_panes", fmt.Sprintf("%%3 %d /w\n", os.Getpid()))
 	e.file(t, "screen_%3", "❯ \n")
 	infoFor(map[int]*agents.Info{pid: idle("S2")})
-	cs, err := Find()
+	all, err := Find()
+	var cs []Candidate
+	for _, c := range all {
+		if c.Mux == "tmux" {
+			cs = append(cs, c)
+		}
+	}
 	if err != nil || len(cs) != 1 {
 		t.Fatalf("%v %+v", err, cs)
 	}
 	c := cs[0]
-	want := "cryopod run claude --append-system-prompt 'two words' --resume S2"
+	want := "/opt/cryopod run claude --append-system-prompt 'two words' --resume S2"
 	if c.Skip != "" || c.Command != want {
 		t.Fatalf("%+v", c)
 	}
@@ -268,7 +361,7 @@ func TestDryRunChangesNothing(t *testing.T) {
 	if code := Report(cs, true, false, &out); code != 0 {
 		t.Fatal(code)
 	}
-	if !strings.Contains(out.String(), "would adopt: cryopod run claude --resume S1") {
+	if !strings.Contains(out.String(), "would adopt: /opt/cryopod run claude --resume S1") {
 		t.Errorf("out: %s", out.String())
 	}
 	if syscall.Kill(pid, 0) != nil || e.log() != "" {
@@ -283,5 +376,16 @@ func TestUnverifiedNeedsFlag(t *testing.T) {
 	Report([]Candidate{c}, true, true, &out)
 	if s := out.String(); !strings.Contains(s, "skipped, "+Unverified) || !strings.Contains(s, "would adopt") {
 		t.Errorf("out: %s", s)
+	}
+}
+
+func TestUnknownExecFailsClosed(t *testing.T) {
+	tb := procs.Table{1 << 22: {PID: 1 << 22, PPID: 1}}
+	if pod, err := underPod(tb, 1<<22); pod || err == nil {
+		t.Errorf("pod=%v err=%v", pod, err)
+	}
+	c := evaluate(mux{name: "x"}, pane{id: "p", pid: 1 << 22, name: "claude"}, tb, nil)
+	if c.Skip != "cannot tell if it is under a pod" {
+		t.Errorf("skip %q", c.Skip)
 	}
 }

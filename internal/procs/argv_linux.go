@@ -25,4 +25,7 @@ func splitNul(b []byte) []string {
 }
 
 // ExecPath is the file pid was started from. A process can change its argv[0] (a pod does), not this.
-func ExecPath(pid int) (string, error) { return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)) }
+func ExecPath(pid int) (string, error) {
+	p, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	return trimDeleted(p), err
+}

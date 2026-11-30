@@ -25,6 +25,9 @@ import (
 // Unverified is the Skip text for agents whose screen cannot be checked; --include-unverified waives it.
 const Unverified = "cannot check for unsent text"
 
+// PlainTab is the Skip text of an agent in a plain terminal tab; Mux is "terminal" for these.
+const PlainTab = "plain terminal tab: cannot type into it from outside"
+
 const (
 	minIdle  = 2 * time.Minute
 	bgMin    = 15 * time.Second
@@ -36,6 +39,7 @@ type Candidate struct {
 	PID       int
 	Agent     string
 	Argv      []string
+	Cwd       string // when known
 	Skip      string // why this one is left alone; empty when safe to adopt
 	Command   string // what Apply types into the pane
 }
@@ -61,34 +65,49 @@ var muxes = []mux{herdrMux, tmuxMux}
 // findInfo is a hook so tests need no real agent session store.
 var findInfo = func(a agents.Agent, v agents.PodView) (*agents.Info, error) { return a.Find(v) }
 
-// cryopodCmd is how the typed command starts: plain `cryopod` when it is on PATH.
-var cryopodCmd = func() string {
-	if _, err := exec.LookPath("cryopod"); err == nil {
+// cryopodCmd is how the typed command starts: always the absolute path of this executable,
+// because the pane's shell may not have cryopod on PATH (the agent would die and nothing would resume).
+var cryopodCmd = absCryopod
+
+func absCryopod() string {
+	exe, err := os.Executable()
+	if err != nil {
 		return "cryopod"
 	}
-	if exe, err := os.Executable(); err == nil {
-		return shellQuote(exe)
+	if r, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = r
 	}
-	return "cryopod"
+	return shellQuote(exe)
 }
 
 var (
 	emptyPrompt = regexp.MustCompile(`^\s*[│|]?\s*❯\s*[│|]?\s*$`)
-	textPrompt  = regexp.MustCompile(`^\s*[│|]?\s*❯\s*[^│|\s]`)
+	anyPrompt   = regexp.MustCompile(`^\s*[│|]?\s*❯`)
 )
 
-// promptEmpty is true only when the screen shows an empty Claude prompt line and no prompt line with text.
+func isBorder(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "───") }
+
+// promptEmpty judges only the live input box: the last prompt line, inside the last pair of
+// border lines when there are two. Scrollback prompt lines (past messages) are ignored.
+// A permission dialog ("❯ 1. Yes") makes the last prompt line non-empty, so it skips.
 func promptEmpty(screen string) bool {
-	found := false
-	for _, l := range strings.Split(screen, "\n") {
-		if textPrompt.MatchString(l) {
-			return false
-		}
-		if emptyPrompt.MatchString(l) {
-			found = true
+	lines := strings.Split(screen, "\n")
+	var borders []int
+	for i, l := range lines {
+		if isBorder(l) {
+			borders = append(borders, i)
 		}
 	}
-	return found
+	lo, hi := 0, len(lines)
+	if n := len(borders); n >= 2 {
+		lo, hi = borders[n-2], borders[n-1]
+	}
+	for i := hi - 1; i >= lo; i-- {
+		if anyPrompt.MatchString(lines[i]) {
+			return emptyPrompt.MatchString(lines[i])
+		}
+	}
+	return false
 }
 
 var safeWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
@@ -101,22 +120,30 @@ func shellQuote(s string) string {
 }
 
 // underPod: pid or any ancestor was started from the cryopod executable (a pod).
-func underPod(t procs.Table, pid int) bool {
+// Pods re-exec as argv[0]=<agent>, so argv and comm lie; the executable file does not.
+// An unreadable executable is an error: the caller must not treat that as "not a pod".
+func underPod(t procs.Table, pid int) (bool, error) {
 	for p := range t.Ancestors(pid) {
-		// Pods re-exec as argv[0]=<agent>, so argv and comm lie; the executable file does not.
-		if path, err := procs.ExecPath(p); err == nil && filepath.Base(path) == "cryopod" {
-			return true
+		path, err := procs.ExecPath(p)
+		if err != nil {
+			return false, err
+		}
+		if filepath.Base(path) == "cryopod" {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func evaluate(m mux, p pane, t procs.Table, self map[int]bool) Candidate {
-	c := Candidate{Mux: m.name, Pane: p.id, PID: p.pid, Agent: p.name, Argv: p.argv}
+	c := Candidate{Mux: m.name, Pane: p.id, PID: p.pid, Agent: p.name, Argv: p.argv, Cwd: p.cwd}
 	skip := func(s string) Candidate { c.Skip = s; return c }
+	isPod, perr := underPod(t, p.pid)
 	switch {
-	case underPod(t, p.pid):
+	case isPod:
 		return skip("already under a pod")
+	case perr != nil:
+		return skip("cannot tell if it is under a pod")
 	case self[p.pid]:
 		return skip("this is the session running cryopod")
 	}
@@ -155,11 +182,18 @@ func evaluate(m mux, p pane, t procs.Table, self map[int]bool) Candidate {
 		return skip(fmt.Sprintf("%d subagent(s) still running", n))
 	}
 	parts := a.ResumeArgv(p.name, args, *info)
+	for _, x := range parts {
+		if strings.IndexFunc(x, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return skip("arguments contain control characters")
+		}
+	}
 	for i := range parts {
 		parts[i] = shellQuote(parts[i])
 	}
 	c.Command = cryopodCmd() + " run " + strings.Join(parts, " ")
-	if p.name == "claude" {
+	if m.read == nil {
+		c.Skip = PlainTab
+	} else if p.name == "claude" {
 		scr, err := m.read(p.id)
 		switch {
 		case err != nil:
@@ -198,7 +232,57 @@ func Find() ([]Candidate, error) {
 			}
 		}
 	}
+	out = append(out, plainTabs(t, self, seen)...)
 	return out, nil
+}
+
+// plainTabs finds agent processes outside every herdr/tmux pane and outside pods. They cannot be
+// typed into, so each is listed with the command to run after stopping it by hand.
+func plainTabs(t procs.Table, self map[int]bool, seen map[int]bool) []Candidate {
+	isAgent := func(p int) bool { return slices.Contains(agents.Names(), t[p].Comm) }
+	var out []Candidate
+	for pid := range t {
+		if !isAgent(pid) || seen[pid] {
+			continue
+		}
+		if inMuxOrAgent(t, pid) {
+			continue
+		}
+		var argv []string
+		if a, err := procs.Argv(pid); err == nil && len(a) > 0 {
+			argv = append([]string{t[pid].Comm}, a[1:]...)
+		} else {
+			argv = []string{t[pid].Comm}
+		}
+		out = append(out, evaluate(mux{name: "terminal"}, pane{"-", pid, t[pid].Comm, argv, cwdOf(pid)}, t, self))
+	}
+	slices.SortFunc(out, func(a, b Candidate) int { return a.PID - b.PID })
+	return out
+}
+
+// inMuxOrAgent: pid sits under a tmux/herdr server (a pane) or under another agent (a subagent).
+// A hook so tests can run from inside herdr and Claude themselves.
+var inMuxOrAgent = func(t procs.Table, pid int) bool {
+	for a := range t.Ancestors(pid) {
+		c := t[a].Comm
+		if (a != pid && slices.Contains(agents.Names(), c)) || strings.HasPrefix(c, "tmux") || strings.HasPrefix(c, "herdr") {
+			return true
+		}
+	}
+	return false
+}
+
+func cwdOf(pid int) string {
+	out, err := exec.Command("lsof", "-a", "-d", "cwd", "-Fn", "-p", fmt.Sprint(pid)).Output()
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(l, "n") {
+			return l[1:]
+		}
+	}
+	return ""
 }
 
 func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
@@ -226,20 +310,26 @@ func Apply(c Candidate) error {
 			return fmt.Errorf("%s (pid %d) did not exit in %s; nothing was typed", c.Agent, c.PID, exitWait)
 		}
 	}
-	return m.typ(c.Pane, " "+c.Command)
+	if err := m.typ(c.Pane, " "+c.Command); err != nil {
+		return fmt.Errorf("agent stopped; type this yourself: %s  (%v)", c.Command, err)
+	}
+	return nil
 }
 
 // Report prints what happens to each candidate and, unless dry, adopts the safe ones.
-// It returns the exit code: 1 if any adoption failed.
+// Plain terminal tabs are listed last with the command to run. It returns the exit code: 1 if any adoption failed.
 func Report(cs []Candidate, dry, includeUnverified bool, w io.Writer) int {
 	if len(cs) == 0 {
-		fmt.Fprintln(w, "No agents found in herdr or tmux panes.")
+		fmt.Fprintln(w, "No agents found.")
 		return 0
 	}
 	code := 0
+	var plain []Candidate
 	for _, c := range cs {
 		who := fmt.Sprintf("  %s %s %s (pid %d)", c.Mux, c.Pane, c.Agent, c.PID)
 		switch {
+		case c.Mux == "terminal":
+			plain = append(plain, c)
 		case c.Skip != "" && !(c.Skip == Unverified && includeUnverified):
 			fmt.Fprintf(w, "%s: skipped, %s\n", who, c.Skip)
 		case dry:
@@ -250,6 +340,21 @@ func Report(cs []Candidate, dry, includeUnverified bool, w io.Writer) int {
 				code = 1
 			} else {
 				fmt.Fprintf(w, "%s: adopted\n", who)
+			}
+		}
+	}
+	if len(plain) > 0 {
+		fmt.Fprintln(w, "Plain terminal tabs (cryopod cannot type into these; quit the agent, then run the command there):")
+		for _, c := range plain {
+			cwd := ""
+			if c.Cwd != "" {
+				cwd = ", in " + c.Cwd
+			}
+			switch c.Skip {
+			case PlainTab, Unverified:
+				fmt.Fprintf(w, "  %s (pid %d%s): %s\n", c.Agent, c.PID, cwd, c.Command)
+			default:
+				fmt.Fprintf(w, "  %s (pid %d%s): not safe now, %s\n", c.Agent, c.PID, cwd, c.Skip)
 			}
 		}
 	}

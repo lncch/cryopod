@@ -137,3 +137,6 @@ func StartTime(t Table, pid int) time.Time {
 	}
 	return time.Now().Add(-r.Elapsed)
 }
+
+// trimDeleted drops the " (deleted)" suffix Linux adds to /proc/pid/exe when the file was replaced on disk.
+func trimDeleted(p string) string { return strings.TrimSuffix(p, " (deleted)") }
