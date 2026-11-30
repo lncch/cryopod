@@ -50,6 +50,27 @@ var unsentCases = []struct {
 	{"\x1b[12", true},  // open CSI may hold typed digits
 	{"\x1b[", true},    // open CSI
 	{"\x1b[M a", true}, // open mouse report
+	{ghosttyReplies, false},
+	{ghosttyReplies + "hi", true},
+	{"\x1b_Gi=31;OK" + "hi", true}, // unterminated APC: typing may be inside it
+	{"\x1b_Gi=31;OK\rhi", true},    // \r leaves it, and the text after counts
+	{"\x1b^pm\x1b\\\x1bXsos\x1b\\", false},
+}
+
+// Every stdin byte Ghostty 1.4 sent to an untouched Claude (live capture), kitty graphics APC included.
+const ghosttyReplies = "\x1b[I\x1bP>|ghostty 1.4.0\x1b\\\x1b[?5u\x1b[?62;22;52c\x1b[?2026;2$y\x1b_Gi=31;OK\x1b\\\x1b[6;41;17t\x1b[?1016;2$y\x1b[?62;22;52c"
+
+func TestGhosttyRepliesSendNothing(t *testing.T) {
+	var whole, split Unsent
+	whole.Feed([]byte(ghosttyReplies))
+	for i := 0; i < len(ghosttyReplies); i++ {
+		split.Feed([]byte{ghosttyReplies[i]})
+	}
+	for name, u := range map[string]*Unsent{"whole": &whole, "split": &split} {
+		if u.Pending() || len(u.TakeSent()) != 0 {
+			t.Errorf("%s: pending %v", name, u.Pending())
+		}
+	}
 }
 
 func TestUnsent(t *testing.T) {

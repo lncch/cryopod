@@ -15,8 +15,8 @@ const (
 	sEsc
 	sCSI
 	sSS3   // ESC O: one more byte follows
-	sOSC   // ends at BEL or ESC \
-	sOSCEs // saw ESC inside OSC/DCS
+	sOSC   // OSC/DCS/APC/PM/SOS string: ends at BEL or ESC \
+	sOSCEs // saw ESC inside such a string
 	sMouse // ESC [ M: three raw bytes follow
 )
 
@@ -81,7 +81,7 @@ func (u *Unsent) Feed(b []byte) {
 			switch c {
 			case '[':
 				u.st, u.seq = sCSI, u.seq[:0]
-			case ']', 'P':
+			case ']', 'P', '_', '^', 'X': // OSC, DCS, APC, PM, SOS: terminal replies that end at ST
 				u.st, u.oscN = sOSC, 0
 			case 'O':
 				u.dirty, u.lineDirty, u.st = true, true, sSS3
