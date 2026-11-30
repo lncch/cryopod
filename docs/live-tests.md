@@ -67,13 +67,29 @@ lines whose `message.content` is a string, per session file in `~/.claude/projec
 | 41721f78 | after freeze, command thaw, freeze, key thaw (`z`), unsent `draft` check | 1 | `reply with only the word: pineapple`. The `z` and `draft` were typed without Enter, so they were never sent. |
 | c8ea25bc | auto-freeze pod, thawed by key `x` | 1 | `reply with only the word: mango`. |
 
+Command to reproduce the counts (run 2026-11-30, output below):
+
+```sh
+python3 -I -c 'import sys,json
+for f in sys.argv[1:]:
+    n=0
+    for l in open(f):
+        d=json.loads(l); m=d.get("message")
+        n+=d.get("type")=="user" and isinstance(m,dict) and isinstance(m.get("content"),str)
+    print(f.split("/")[-1],n)' ~/.claude/projects/*live9/41721f78-*.jsonl ~/.claude/projects/*live9/c8ea25bc-*.jsonl
+```
+
+```
+41721f78-d1ae-4d4a-9321-1d9474b09f33.jsonl 1
+c8ea25bc-3fcb-48a0-bb2e-e998a0061277.jsonl 1
+```
+
 Not recorded: a count taken between each thaw (only the final count per session). Session
 bab25687 (herdr pod) and the wake_on_focus pod (kiwi) were not counted.
 
 ### Not yet tested live
 
 - A real terminal focus change (only injected focus escape sequences were tested).
-
 - Codex: after 2026-12-19.
 - Gemini: needs sign-in.
 - opencode.
