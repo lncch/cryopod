@@ -70,3 +70,79 @@ control socket, the ticker and the state file. Task 7 measures again once the Ru
 ## Verification (Task 2)
 
 See `.superpowers/sdd/2026-12-01-cryopod-rust-port/task-2-report.md`.
+
+## API mapping (Task 3)
+
+| Go | Rust |
+|---|---|
+| `help.Kind`, `help.Help` | `help::Kind`, `help::Help { flags: HashMap<String, Kind>, cmds: HashSet<String> }` |
+| `help.Parse`, `help.Positionals` | `help::parse`, `help::positionals` |
+| `help.Clean(.., keepPositionals bool)` | `help::clean(.., mode: help::Positionals)` with `Keep` / `Drop` (no bool parameter) |
+| `help.Load(stateDir, bin, sub...)` | `help::load(&Path, &Path, &[&str])` |
+| `procs.Proc`, `procs.Table` | `procs::Proc` (`pid: i32, ppid: i32, uid: u32, rss_kb: u64, elapsed: Duration`), `procs::Table` |
+| `procs.Snapshot`, `Table.Descendants/TreeMB/Ancestors/BusyShells/AgentChildren` | `procs::snapshot`, `Table::{descendants, tree_mb, ancestors, busy_shells, agent_children}` |
+| `procs.Argv`, `procs.ExecPath` | `procs::argv`, `procs::exec_path` (`procs/argv.rs` holds the per-OS readers) |
+| `procs.StartTime` (zero time if unknown) | `procs::start_time -> Option<SystemTime>` |
+| `unix.SysctlRaw("kern.procargs2", pid)` | `sys::procargs2(pid)` (the only new `unsafe`, macOS) |
+| `base.Interactive` (flag and subcommand rule) | `cli::interactive(args, load)`; the per-agent flag list and `ok` set move to the adapters in Task 5 |
+| `state.StateDir` (copy, for the help cache) | `cli::state_dir`; moves to the state module in Task 4 |
+
+New dependency: `sha1_smol` 1.0 (no dependencies of its own; smaller than `sha1`, which pulls in
+the `digest` stack). It computes the help cache key. No `regex` and no `serde_json`: the help
+parser is hand-written (checked case by case against the Go regexes) and the cache file is read
+and written by a 60-line reader/writer.
+
+## Test mapping (Task 3)
+
+| Go test | Rust test |
+|---|---|
+| `TestCommanderStyle`, `TestClapStyle`, `TestYargsStyle` | `help::tests::{commander_style, clap_style, yargs_style}` |
+| `TestPromptNeverKept`, `TestResumeFlagsDropped`, `TestOptionalValueDoesNotSwallowPrompt`, `TestUnknownFlagsKept`, `TestKeepPositionals` | `prompt_never_kept`, `resume_flags_dropped`, `optional_value_does_not_swallow_prompt`, `unknown_flags_kept`, `keep_positionals` |
+| `TestPositionals` | `positionals_skip_flag_values` |
+| `TestLoadCaches` | `load_caches` |
+| `TestParseProcargs` (6 cases) | `procs::argv::tests::parse_procargs_cases` |
+| `TestParseEtime`, `TestTrimDeleted` | `parse_etime_cases`, `trim_deleted_cases` |
+| `TestSnapshotFindsSelf`, `TestSnapshotUID` | `procs::tests::{snapshot_finds_self, snapshot_uid}` |
+| `TestDescendantsAndBusyShells` | `descendants_and_busy_shells` |
+| `TestArgvKeepsSpaces`, `TestArgvEmptyArgv0` (macOS) | `argv_keeps_spaces`, `argv_empty_argv0` (macOS only) |
+| `TestAgentChildren` (+ `TestHelperSleep`) | `agent_children` (+ `helper_sleep`; a copy of the test binary named `claude`) |
+| (new) | `help::tests::{cache_key_matches_go, reads_a_cache_file_written_by_go, json_round_trip_and_go_shape}`: key and JSON shape checked against Go output; `alias_marker_needs_aliase`, `wrapped_description_lines_are_skipped`, `first_flag_kind_wins`: Go quirks; `procs::argv::tests::ps_lines_from_linux` (Review Focus 5, a hand-built procps sample, labeled so); `exec_path_of_self`, `start_time_is_now_minus_elapsed`; `cli::tests::interactive_passes_subcommands_through` |
+
+## Deliberate differences (Task 3)
+
+- **Non-UTF-8 text** in `ps` output, argv and help text is converted lossily (Go kept bytes).
+  On Linux a non-UTF-8 `exec_path` is also lossy.
+- **Cache file bytes.** Go's `encoding/json` also escapes `<`, `>`, `&`; this writer does not.
+  Both read each other's files (a flag name or alias holding those characters is the only case).
+  A cache with a `\u` surrogate pair, or any value this reader does not know, is ignored and
+  rebuilt by running the agent again.
+- **Relative `bin` path.** The key uses `canonicalize` (absolute); Go's `EvalSymlinks` keeps a
+  relative path relative. `look_path` returns absolute paths in the normal case, so the keys match.
+- **Help timeout.** Same 30 s and 1 s output grace as Go; on timeout the child is killed, not
+  its process group (as Go).
+- **`Descendants`** has no cycle guard, like Go (`ps` never reports one except pid 0).
+- **Dead-code expectation.** `help.rs` and `procs/mod.rs` carry a module-level
+  `cfg_attr(not(test), expect(dead_code))`: their callers (adapters, list, freeze, adopt) arrive
+  in Tasks 5-9. Remove it as each caller lands (the build then names what is still unused).
+- **`cli::interactive`** now takes the help loader as a closure, so its flag tests need no agent
+  on disk. `claude`'s `--help` is run only when no one-shot flag decided the question.
+
+## Preserved quirks (Task 3)
+
+- `aliasRe` is `\[aliases?: `, which is "aliase" plus an optional "s": `[alias: x]` is not an
+  alias list.
+- `comm` is `Base(first word of args)` with leading `-` trimmed: a login shell `-bash` is `bash`;
+  an argv[0] with spaces in its path, or a kernel thread `[kworker/0:1-events]` (cut at the
+  slash), gets the Go answer. The agent and shell lists never contain those.
+- `kern.procargs2` padding is computed from the offset after the argc word, as in Go.
+- A cache key for a missing binary is `bin + sub` with no separator.
+- `Positionals`/`Clean` treat `-` alone as a word, and `--x=y` never takes the next word.
+
+## Step 3b (rust-anything bridge, record, diff)
+
+Not attempted: no time left in the 30-minute cap. Instead the cache key and JSON shape were
+checked against real Go output (a throwaway Go test, removed), and every Go test case was ported.
+
+## Verification (Task 3)
+
+See `.superpowers/sdd/2026-12-01-cryopod-rust-port/task-3-report.md`.

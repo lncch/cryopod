@@ -6,6 +6,7 @@ use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::help::{self, Help};
 use crate::{pod, sys};
 
 /// The version from Cargo.toml.
@@ -72,7 +73,7 @@ fn run(args: &[String]) -> i32 {
     if !supported(agent)
         || !io::stdin().is_terminal()
         || !io::stdout().is_terminal()
-        || !interactive(rest)
+        || !interactive(rest, || help::load(&state_dir(), &bin, &[]))
     {
         let err = sys::exec_as(name, &bin, rest, &[]);
         eprintln!("cryopod: exec {}: {err}", bin.display());
@@ -116,15 +117,35 @@ fn supported(agent: &str) -> bool {
     agent == "claude"
 }
 
-/// Seam: whether `args` start an interactive session. v0.2.1 adds help-based detection
-/// (a subcommand such as `claude mcp list` is passed through); that replaces this in Tasks 3
-/// and 5. For now only the one-shot flags are recognised: the ones every adapter shares plus
-/// claude's `-p`/`--print`, also in their `--flag=value` form.
-fn interactive(args: &[String]) -> bool {
+/// Seam: whether `args` start an interactive session (v0.2.1 `agents.base.Interactive`). A
+/// one-shot flag (the ones every adapter shares plus claude's `-p`/`--print`, also in their
+/// `--flag=value` form) does not; neither does a subcommand named in the agent's `--help`
+/// (`claude mcp list`). `load` reads that help, only when the flags did not decide. The flag
+/// list and the per-agent subcommand exceptions move into the adapters in Task 5.
+fn interactive(args: &[String], load: impl FnOnce() -> Help) -> bool {
     const ONE_SHOT: [&str; 7] = ["-h", "--help", "-v", "--version", "-V", "-p", "--print"];
-    !args
+    if args
         .iter()
         .any(|a| ONE_SHOT.contains(&a.split_once('=').map_or(a.as_str(), |(flag, _)| flag)))
+    {
+        return false;
+    }
+    let h = load();
+    !help::positionals(args, &h.flags)
+        .first()
+        .is_some_and(|word| h.cmds.contains(word))
+}
+
+/// Seam: v0.2.1's `state.StateDir`; Task 4 moves it into the state module.
+fn state_dir() -> PathBuf {
+    if let Some(d) = env::var_os("CRYOPOD_STATE").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    if let Some(d) = env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
+        return Path::new(&d).join("cryopod");
+    }
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    home.join(".local/state/cryopod")
 }
 
 fn base_name(name: &str) -> &str {
@@ -170,7 +191,10 @@ mod tests {
             &["-h"],
             &["--help"],
         ] {
-            assert!(!interactive(&strings(args)), "{args:?}");
+            assert!(
+                !interactive(&strings(args), || unreachable!("flags decide")),
+                "{args:?}"
+            );
         }
         for args in [
             &[][..],
@@ -178,8 +202,24 @@ mod tests {
             &["--prompt", "x"],
             &["-c"],
         ] {
-            assert!(interactive(&strings(args)), "{args:?}");
+            assert!(interactive(&strings(args), Help::default), "{args:?}");
         }
+    }
+
+    #[test]
+    fn interactive_passes_subcommands_through() {
+        let h = help::parse(
+            "Commands:\n  mcp  Manage servers\n\nOptions:\n  --model <m>  Model\n",
+            "claude",
+        );
+        let load = || h.clone();
+        assert!(!interactive(&strings(&["mcp", "list"]), load));
+        assert!(!interactive(&strings(&["--model", "x", "mcp"]), load));
+        assert!(
+            interactive(&strings(&["--model", "mcp"]), load),
+            "a flag value is not a subcommand"
+        );
+        assert!(interactive(&strings(&["fix mcp"]), load));
     }
 
     #[test]

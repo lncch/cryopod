@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 libc = "0.2"
 nix = { version = "0.30", default-features = false, features = ["term", "process", "signal", "fs", "ioctl"] }
+sha1_smol = "1.0.1"
 signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
 
 # abort in dev too, so tests run the same panic path as releases (the hook restores the terminal).

@@ -199,3 +199,48 @@ pub(crate) fn exec_as(
         .envs(env.iter().map(|(k, v)| (k, v)))
         .exec()
 }
+
+/// The raw `kern.procargs2` bytes of `pid` (macOS): an int32 argc, the exec path, padding, the
+/// argv strings, then the environment.
+#[cfg(target_os = "macos")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, procs, has none yet")
+)]
+pub(crate) fn procargs2(pid: i32) -> io::Result<Vec<u8>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut len: libc::size_t = 0;
+    // SAFETY: `mib` is a live array of the 3 ints `namelen` says; a null `oldp` only asks for
+    // the size, which the kernel writes through `&mut len`, a live `size_t`.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0_u8; len];
+    // SAFETY: `buf` has `len` writable bytes, and `len` tells the kernel that capacity; it
+    // writes at most that many bytes and sets `len` to the number written.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    buf.truncate(len);
+    Ok(buf)
+}

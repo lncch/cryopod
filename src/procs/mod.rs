@@ -1,0 +1,243 @@
+//! The process table and the exact argv of running processes.
+
+// Task 5 (adapters) and Tasks 6-9 (list, freeze, adopt) are the callers; drop this then.
+#![cfg_attr(not(test), expect(dead_code, reason = "callers arrive in later tasks"))]
+
+mod argv;
+
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+/// One row of the process table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Proc {
+    pub(crate) pid: i32,
+    pub(crate) ppid: i32,
+    pub(crate) uid: u32,
+    pub(crate) rss_kb: u64,
+    pub(crate) elapsed: Duration,
+    pub(crate) comm: String,
+    pub(crate) args: String,
+}
+
+/// Every process, by pid.
+#[derive(Debug, Default)]
+pub(crate) struct Table(HashMap<i32, Proc>);
+
+const SHELLS: [&str; 5] = ["bash", "zsh", "sh", "fish", "dash"];
+
+/// Lists every process with one `ps` call.
+pub(crate) fn snapshot() -> io::Result<Table> {
+    let out = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,uid=,rss=,etime=,args="])
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!("ps: {}", out.status)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(Table(
+        text.lines()
+            .filter_map(argv::parse_ps_line)
+            .map(|p| (p.pid, p))
+            .collect(),
+    ))
+}
+
+/// The exact argv of `pid`.
+pub(crate) fn argv(pid: i32) -> io::Result<Vec<String>> {
+    argv::read_argv(pid)
+}
+
+/// The file `pid` was started from. A process can change its argv[0] (a pod does), not this.
+/// On Linux a ` (deleted)` suffix, added when the file was replaced on disk, is dropped.
+pub(crate) fn exec_path(pid: i32) -> io::Result<PathBuf> {
+    argv::read_exec_path(pid)
+}
+
+/// Now minus the process's elapsed time; `None` if `pid` is unknown.
+pub(crate) fn start_time(table: &Table, pid: i32) -> Option<SystemTime> {
+    SystemTime::now().checked_sub(table.get(pid)?.elapsed)
+}
+
+impl Table {
+    pub(crate) fn get(&self, pid: i32) -> Option<&Proc> {
+        self.0.get(&pid)
+    }
+
+    pub(crate) fn descendants(&self, pid: i32) -> Vec<i32> {
+        let mut kids: HashMap<i32, Vec<i32>> = HashMap::new();
+        for p in self.0.values() {
+            kids.entry(p.ppid).or_default().push(p.pid);
+        }
+        let mut out = Vec::new();
+        let mut todo = vec![pid];
+        while let Some(n) = todo.pop() {
+            for &c in kids.get(&n).into_iter().flatten() {
+                out.push(c);
+                todo.push(c);
+            }
+        }
+        out
+    }
+
+    /// The resident memory of `pid` plus its descendants, in MB.
+    pub(crate) fn tree_mb(&self, pid: i32) -> u64 {
+        let kb: u64 = std::iter::once(pid)
+            .chain(self.descendants(pid))
+            .filter_map(|p| self.get(p))
+            .map(|p| p.rss_kb)
+            .sum();
+        kb / 1024
+    }
+
+    pub(crate) fn ancestors(&self, mut pid: i32) -> HashSet<i32> {
+        let mut seen = HashSet::new();
+        while pid > 1 && seen.insert(pid) {
+            pid = self.get(pid).map_or(0, |p| p.ppid);
+        }
+        seen
+    }
+
+    /// Shells under `pid` older than `min`; a background command may still run in one.
+    pub(crate) fn busy_shells(&self, pid: i32, min: Duration) -> Vec<i32> {
+        self.matching(pid, |p| {
+            SHELLS.contains(&p.comm.as_str()) && p.elapsed > min && !p.args.contains("statusline")
+        })
+    }
+
+    /// Descendants of `pid` whose comm is an agent name (subagents).
+    pub(crate) fn agent_children(&self, pid: i32, names: &[&str]) -> Vec<i32> {
+        self.matching(pid, |p| names.contains(&p.comm.as_str()))
+    }
+
+    fn matching(&self, pid: i32, keep: impl Fn(&Proc) -> bool) -> Vec<i32> {
+        let mut out = self.descendants(pid);
+        out.retain(|&p| self.get(p).is_some_and(&keep));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{Group, TempDir};
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    fn me() -> i32 {
+        i32::try_from(std::process::id()).unwrap()
+    }
+
+    fn parent() -> i32 {
+        i32::try_from(std::os::unix::process::parent_id()).unwrap()
+    }
+
+    #[test]
+    fn snapshot_finds_self() {
+        let tb = snapshot().unwrap();
+        let p = tb.get(me()).expect("self missing");
+        assert_eq!(p.ppid, parent());
+    }
+
+    // The trailing "; :" stops sh from exec-ing sleep, so sh stays the child.
+    #[test]
+    fn descendants_and_busy_shells() {
+        let c = Group::start(Command::new("sh").args(["-c", "sleep 30; :"]));
+        sleep(Duration::from_millis(1200)); // ps elapsed time has 1 s resolution
+        let tb = snapshot().unwrap();
+        assert!(
+            tb.descendants(me()).contains(&c.pid()),
+            "child not in descendants"
+        );
+        assert!(
+            tb.busy_shells(me(), Duration::ZERO).contains(&c.pid()),
+            "child not in busy_shells(0)"
+        );
+        assert_eq!(
+            tb.busy_shells(me(), Duration::from_secs(3600)),
+            Vec::<i32>::new()
+        );
+        assert!(tb.tree_mb(me()) > 0, "tree_mb should be positive");
+        assert!(
+            tb.ancestors(c.pid()).contains(&me()),
+            "self should be an ancestor of child"
+        );
+    }
+
+    #[test]
+    fn argv_keeps_spaces() {
+        let c = Group::start(Command::new("sh").args(["-c", "sleep 30; :", "two words", "third"]));
+        sleep(Duration::from_millis(200));
+        let want = ["sh", "-c", "sleep 30; :", "two words", "third"];
+        assert_eq!(argv(c.pid()).unwrap(), want);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn argv_empty_argv0() {
+        use std::os::unix::process::CommandExt;
+        let c = Group::start(Command::new("/bin/sleep").arg0("").arg("30"));
+        sleep(Duration::from_millis(200));
+        assert_eq!(argv(c.pid()).unwrap(), ["", "30"]);
+    }
+
+    #[test]
+    fn exec_path_of_self() {
+        let want = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let got = exec_path(me()).unwrap();
+        assert_eq!(fs::canonicalize(got).unwrap(), want);
+    }
+
+    /// The test that runs inside the copy named `claude`; not a real test.
+    #[test]
+    fn helper_sleep() {
+        if std::env::var("CRYOPOD_HELPER_SLEEP").is_ok_and(|v| v == "1") {
+            sleep(Duration::from_secs(30));
+            std::process::exit(0);
+        }
+    }
+
+    #[test]
+    fn agent_children() {
+        // A process named "claude" that only sleeps. A symlink to /bin/sleep does not work
+        // everywhere (multicall coreutils exit when called as "claude"); a copy of this test
+        // binary runs anywhere.
+        let dir = TempDir::new();
+        let bin = dir.path().join("claude");
+        fs::copy(std::env::current_exe().unwrap(), &bin).unwrap();
+        let c = Group::start(
+            Command::new(&bin)
+                .args(["--exact", "procs::tests::helper_sleep", "--test-threads=1"])
+                .env("CRYOPOD_HELPER_SLEEP", "1"),
+        );
+        sleep(Duration::from_millis(200));
+        let tb = snapshot().unwrap();
+        assert!(
+            tb.agent_children(me(), &["claude"]).contains(&c.pid()),
+            "claude child not found"
+        );
+        assert_eq!(tb.agent_children(me(), &["codex"]), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn snapshot_uid() {
+        // A file we create is owned by our uid.
+        let dir = TempDir::new();
+        let uid = fs::metadata(dir.path()).unwrap().uid();
+        assert_eq!(snapshot().unwrap().get(me()).unwrap().uid, uid);
+    }
+
+    #[test]
+    fn start_time_is_now_minus_elapsed() {
+        let tb = snapshot().unwrap();
+        let t = start_time(&tb, me()).expect("self has a start time");
+        assert!(t <= std::time::SystemTime::now());
+        assert!(start_time(&tb, -1).is_none());
+    }
+}

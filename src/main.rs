@@ -1,8 +1,12 @@
 //! cryopod wraps AI coding agents in a PTY pod that can freeze idle sessions to free memory.
 
 mod cli;
+mod help;
 mod pod;
+mod procs;
 mod sys;
+#[cfg(test)]
+mod testutil;
 
 fn main() {
     // shortcut: arguments that are not UTF-8 are converted lossily; Go passed the bytes through.
