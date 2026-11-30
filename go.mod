@@ -3,6 +3,7 @@ module github.com/lncch/cryopod
 go 1.22
 
 require (
+	github.com/BurntSushi/toml v1.4.0
 	golang.org/x/sys v0.21.0
 	modernc.org/sqlite v1.30.2
 )
