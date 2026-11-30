@@ -341,6 +341,18 @@ func TestOpenCodeFiltersFolderAndAge(t *testing.T) {
 	}
 }
 
+func TestOpenCodeIgnoresOldSessionInSameFolder(t *testing.T) {
+	ms := now.UnixMilli()
+	dir := t.TempDir()
+	a, _ := fakeOpenCode(t, []map[string]any{{"id": "ses_old", "created": ms - 999999, "updated": ms, "directory": dir}})
+	if info, err := a.Find(PodView{Cwd: dir, Started: now}); info != nil || err != nil {
+		t.Fatal(info, err)
+	}
+	if info, _ := a.Find(PodView{Cwd: dir, Started: now, Recorded: "ses_old"}); info == nil || info.SID != "ses_old" {
+		t.Fatal(info)
+	}
+}
+
 func TestOpenCodeAmbiguousAndMissingBinary(t *testing.T) {
 	ms := now.UnixMilli()
 	dir := t.TempDir()
