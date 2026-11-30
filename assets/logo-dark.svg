@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>cryopod</title>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#BAE6FD"/><stop offset="1" stop-color="#38BDF8"/>
+    </linearGradient>
+    <clipPath id="w"><rect x="41" y="28" width="46" height="60" rx="13"/></clipPath>
+  </defs>
+  <rect x="29" y="7" width="70" height="114" rx="35" fill="#0B0F14" stroke="#E2E8F0" stroke-width="6"/>
+  <rect x="41" y="28" width="46" height="60" rx="13" fill="url(#g)"/>
+  <path d="M41 70 L72 28 L84 28 L41 86 Z" fill="#FFFFFF" opacity=".35" clip-path="url(#w)"/>
+  <path d="M51 48 l11 10 -11 10" fill="none" stroke="#0B0F14" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="66" y="64" width="13" height="5.5" rx="2.5" fill="#0B0F14"/>
+  <path d="M64.00 97.00 L64.00 111.00 M70.06 100.50 L57.94 107.50 M70.06 107.50 L57.94 100.50" stroke="#7DD3FC" stroke-width="3" stroke-linecap="round"/>
+</svg>
