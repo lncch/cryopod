@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -100,6 +101,9 @@ func main() {
 				w, h, _ := term.GetSize(0)
 				logEntry(map[string]any{"winsize": []int{h, w}})
 				continue
+			}
+			if d, err := time.ParseDuration(os.Getenv("FAKE_TERM_DELAY")); err == nil {
+				time.Sleep(d) // a slow shutdown: the agent outlives the pod's SIGTERM wait
 			}
 			bgMu.Lock()
 			if bg != nil {

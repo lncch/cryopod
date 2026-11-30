@@ -25,7 +25,8 @@ const (
 	defaultMinIdle = 20 * time.Minute // what list judges by when auto-freeze is off
 	readyQuiet     = 300 * time.Millisecond
 	readyMax       = 5 * time.Second
-	termWait       = 20 * time.Second
+	termWait       = 20 * time.Second       // CRYOPOD_TERM_WAIT overrides it in tests
+	qQuiet         = 300 * time.Millisecond // q closes only if nothing follows it this soon
 	hangupWait     = 10 * time.Second
 	listRefresh    = 5 * time.Minute // with auto-freeze off, ticks only refresh list
 )
@@ -63,15 +64,28 @@ type loop struct {
 	lastOut    atomic.Int64
 	loopPinned bool
 	// after a thaw, keys wait until the agent is ready
-	waking  bool
-	queue   []byte
-	thawAt  time.Time
-	bgMin   time.Duration
-	closeIt bool // q on the frozen screen
+	waking bool
+	queue  []byte
+	thawAt time.Time
+	bgMin  time.Duration
+	// frozen screen: q closes only after the screen is drawn and nothing follows it within qQuiet
+	drawnAt time.Time
+	qAt     time.Time // when a lone q arrived; zero when none waits
+	qKey    byte
+	// a freeze whose SIGTERM outlived termWait: when the agent exits, the freeze finishes
+	termWait time.Duration
+	pending  *agents.Info
+	pendMB   int
 	// tick checks read ps and the session store off the loop, so keys never wait on them
 	facts      chan facts
 	gathering  bool
 	lastGather time.Time
+}
+
+// chunk is one stdin read and when it arrived.
+type chunk struct {
+	b  []byte
+	at time.Time
 }
 
 // facts is what the safety checks read from outside the pod.
@@ -113,8 +127,9 @@ func Run(a agents.Agent, name string, args []string, cfg config.Config) int {
 	}
 	defer term.Restore(0, old) // also runs on a panic in the loop
 	l := &loop{a: a, name: name, bin: bin, cfg: cfg, facts: make(chan facts, 1),
-		bgMin: envSeconds("CRYOPOD_BG_SECONDS", 15*time.Second),
-		p:     state.Pod{ID: os.Getpid(), Agent: a.Name(), Bin: bin, Name: name, Cwd: cwd, Home: a.Home()}}
+		bgMin:    envSeconds("CRYOPOD_BG_SECONDS", 15*time.Second),
+		termWait: envDuration("CRYOPOD_TERM_WAIT", termWait),
+		p:        state.Pod{ID: os.Getpid(), Agent: a.Name(), Bin: bin, Name: name, Cwd: cwd, Home: a.Home()}}
 	defer state.Remove(l.p.ID)
 	return l.run(args)
 }
@@ -130,6 +145,7 @@ func (l *loop) start(args []string) error {
 	l.cur = p
 	l.p.State, l.p.Child, l.p.Started, l.p.Args = "awake", p.cmd.Process.Pid, time.Now(), args
 	l.p.SID, l.p.FrozenAt, l.p.Resume, l.p.WhyAwake, l.p.MB = "", time.Time{}, nil, "", 0
+	l.pending = nil
 	l.save()
 	return nil
 }
@@ -168,13 +184,13 @@ func (l *loop) run(args []string) int {
 		defer stop()
 	} // without a socket the pod still works and auto-freezes; only outside commands fail
 
-	in := make(chan []byte, 64)
+	in := make(chan chunk, 64)
 	go func() {
 		buf := make([]byte, 4096)
 		for {
 			n, err := os.Stdin.Read(buf)
 			if n > 0 {
-				in <- bytes.Clone(buf[:n])
+				in <- chunk{bytes.Clone(buf[:n]), time.Now()}
 			}
 			if err != nil {
 				close(in)
@@ -190,21 +206,27 @@ func (l *loop) run(args []string) int {
 		if l.cur != nil {
 			exited = l.cur.exited
 		}
-		var wake <-chan time.Time
+		var wake, quit <-chan time.Time
 		if l.waking {
 			wake = time.After(50 * time.Millisecond)
 		}
+		if !l.qAt.IsZero() {
+			quit = time.After(time.Until(l.qAt.Add(qQuiet)))
+		}
 		select {
-		case b, ok := <-in:
+		case c, ok := <-in:
 			if !ok { // the terminal is gone
 				return l.hangup(syscall.SIGHUP)
 			}
-			l.key(b)
-			if l.closeIt {
-				l.scr.print("\r\n   Left closed. To open it later:\r\n     " + ShellQuote(l.p.Resume) + "\r\n\r\n")
-				return 0
-			}
+			l.key(c.b, c.at)
+		case <-quit:
+			l.scr.print("\r\n   Left closed. To open it later:\r\n     " + ShellQuote(l.p.Resume) + "\r\n\r\n")
+			return 0
 		case <-exited:
+			if l.pending != nil { // the freeze's SIGTERM took longer than termWait
+				l.finishFreeze(*l.pending, l.pendMB)
+				continue
+			}
 			return l.agentExited()
 		case s := <-sigs:
 			switch s {
@@ -228,8 +250,8 @@ func (l *loop) run(args []string) int {
 	}
 }
 
-// key handles one stdin chunk.
-func (l *loop) key(b []byte) {
+// key handles one stdin chunk that arrived at at.
+func (l *loop) key(b []byte, at time.Time) {
 	if l.cur == nil {
 		focused := false
 		if l.cfg.WakeOnFocus {
@@ -238,10 +260,10 @@ func (l *loop) key(b []byte) {
 		}
 		switch {
 		case !focused && len(b) == 0:
-		case !focused && (string(b) == "q" || string(b) == "Q"):
-			l.closeIt = true
+		case !focused && l.qAt.IsZero() && (string(b) == "q" || string(b) == "Q") && at.After(l.drawnAt):
+			l.qAt, l.qKey = at, b[0] // closes unless more keys follow within qQuiet
 		default:
-			l.thaw(b)
+			l.thaw(b) // keys typed before the frozen screen was drawn are always wake keys
 		}
 		return
 	}
@@ -303,6 +325,9 @@ func (l *loop) evaluate(f facts, minIdle time.Duration, force bool, caller int) 
 	if l.waking {
 		return "the agent is starting", nil
 	}
+	if l.pending != nil {
+		return "a freeze is waiting for the agent to exit", nil
+	}
 	if f.err != nil {
 		return "cannot read the process table: " + f.err.Error(), nil
 	}
@@ -341,11 +366,18 @@ func (l *loop) stopAgent(info agents.Info, mb int) string {
 	c.cmd.Process.Signal(syscall.SIGTERM) // agents save as they go; SIGTERM lets them finish
 	select {
 	case <-c.exited:
-	case <-time.After(termWait):
-		return "the agent did not exit within 20 s, so it was left running"
+	case <-time.After(l.termWait):
+		l.pending, l.pendMB = &info, mb // if it exits later, the freeze finishes then
+		return fmt.Sprintf("the agent did not exit within %g s, so it was left running", l.termWait.Seconds())
 	}
-	c.end(&l.scr)
-	l.cur = nil
+	l.finishFreeze(info, mb)
+	return ""
+}
+
+// finishFreeze runs once the agent exited after a freeze's SIGTERM.
+func (l *loop) finishFreeze(info agents.Info, mb int) {
+	l.cur.end(&l.scr)
+	l.cur, l.pending = nil, nil
 	title := printable(info.Title)
 	if title == "" {
 		title = filepath.Base(l.p.Cwd)
@@ -355,13 +387,17 @@ func (l *loop) stopAgent(info agents.Info, mb int) string {
 	l.p.Resume, l.p.WhyAwake, l.p.Child = l.a.ResumeArgv(l.name, l.p.Args, info), "", 0
 	l.save()
 	l.scr.print(frozenScreen(title, l.a.Name(), mb, now, l.cfg.WakeOnFocus))
-	return ""
+	l.drawnAt = time.Now()
 }
 
 // thaw resumes the session; keys are delivered once the agent is ready.
 func (l *loop) thaw(keys []byte) error {
 	if l.cfg.WakeOnFocus {
 		l.scr.print(focusOff)
+	}
+	if !l.qAt.IsZero() { // a waiting q is a wake key too, in order
+		keys = append([]byte{l.qKey}, keys...)
+		l.qAt = time.Time{}
 	}
 	l.scr.print(clear)
 	if err := l.start(l.p.Resume[1:]); err != nil {

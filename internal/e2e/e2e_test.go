@@ -507,3 +507,62 @@ func (p *pod) hasInput(s string) bool {
 	}
 	return false
 }
+
+// "q" followed by another key is typing, not quit: both keys wake the pod, in order.
+func TestQThenKeyThaws(t *testing.T) {
+	for _, keys := range [][]string{{"qu"}, {"q", "u"}} {
+		p := startPod(t)
+		p.freezeForce()
+		for i, k := range keys {
+			if i > 0 {
+				time.Sleep(50 * time.Millisecond) // well inside the 300 ms window
+			}
+			p.write(k)
+		}
+		if !waitFor(10*time.Second, func() bool { return len(p.starts()) == 2 }) {
+			t.Fatalf("%q: did not thaw; output:\n%q", keys, p.out.String())
+		}
+		p.waitInput("qu")
+		if strings.Contains(p.out.String(), "Left closed") {
+			t.Fatalf("%q: pod closed", keys)
+		}
+	}
+}
+
+// A q typed while the freeze still waits for the agent is a wake key, not quit.
+func TestQBeforeFrozenScreenThaws(t *testing.T) {
+	p := startPod(t, "FAKE_TERM_DELAY=1500ms")
+	done := make(chan string, 1)
+	go func() { done <- p.cli("freeze", p.id(), "--force") }()
+	if !waitFor(5*time.Second, func() bool { return len(p.log()) > 0 }) {
+		t.Fatal("no agent")
+	}
+	time.Sleep(500 * time.Millisecond) // the pod is inside its SIGTERM wait now
+	p.write("q")
+	if out := <-done; !strings.Contains(out, "frozen") {
+		t.Fatalf("freeze: %s", out)
+	}
+	if !waitFor(10*time.Second, func() bool { return len(p.starts()) == 2 }) {
+		t.Fatalf("q typed during the freeze did not thaw; output:\n%q", p.out.String())
+	}
+	p.waitInput("q")
+}
+
+// An agent that exits after the SIGTERM wait still ends frozen, with a resume command.
+func TestSlowExitStillFreezes(t *testing.T) {
+	p := startPod(t, "FAKE_TERM_DELAY=2s", "CRYOPOD_TERM_WAIT=500ms")
+	sid := p.starts()[0]["sid"].(string)
+	if out := p.cli("freeze", p.id(), "--force"); !strings.Contains(out, "did not exit") {
+		t.Fatalf("freeze should report the slow exit: %s", out)
+	}
+	p.waitOut("Press any key to thaw", 10*time.Second)
+	if out := p.cli("list"); !strings.Contains(out, "frozen") {
+		t.Fatalf("list: %s", out)
+	}
+	time.Sleep(400 * time.Millisecond) // q must come after the frozen screen
+	p.write("q")
+	if code := p.waitExit(10 * time.Second); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	p.waitOut("--resume "+sid, 2*time.Second)
+}
