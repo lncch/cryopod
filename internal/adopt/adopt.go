@@ -103,10 +103,12 @@ var (
 func stripANSI(s string) string { return ansiSeq.ReplaceAllString(s, "") }
 
 // emptyAfterPrompt: after the first ❯ of a raw (coloured) line, every visible character is
-// whitespace (U+00A0 too), a box edge, or drawn faint (SGR 2: Claude's suggested next prompt).
-// Anything unparseable after the prompt counts as typed text.
-func emptyAfterPrompt(raw string) bool {
-	faint, seen := false, false
+// whitespace (U+00A0 too) or drawn faint (SGR 2: Claude's suggested next prompt). A box edge
+// (│ or |) is allowed only as the last visible character. Anything unparseable counts as typed text.
+// With needPrompt false the line is a continuation line: it is judged whole, and a box edge may
+// also open it.
+func emptyAfterPrompt(raw string, needPrompt bool) bool {
+	faint, seen, edge, started := false, !needPrompt, false, false
 	for i := 0; i < len(raw); {
 		if raw[i] == 0x1b {
 			loc := ansiSeq.FindStringIndex(raw[i:])
@@ -128,7 +130,16 @@ func emptyAfterPrompt(raw string) bool {
 		switch {
 		case !seen:
 			seen = r == '❯'
-		case unicode.IsSpace(r) || r == '│' || r == '|' || faint:
+		case unicode.IsSpace(r):
+		case edge:
+			return false // something visible follows the edge: it was text
+		case faint:
+			started = true
+		case r == '│' || r == '|':
+			if needPrompt || started {
+				edge = true
+			}
+			started = true
 		default:
 			return false
 		}
@@ -186,7 +197,13 @@ func promptEmpty(screen string) bool {
 	}
 	for i := hi - 1; i >= lo; i-- {
 		if anyPrompt.MatchString(lines[i]) {
-			return emptyAfterPrompt(raw[i])
+			// Shift+Enter text sits on lines below the prompt line, inside the box.
+			for j := i + 1; j < hi; j++ {
+				if !emptyAfterPrompt(raw[j], false) {
+					return false
+				}
+			}
+			return emptyAfterPrompt(raw[i], true)
 		}
 	}
 	return false

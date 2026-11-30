@@ -23,6 +23,20 @@ Options:
   --model <model>                       Model for the current session
 `
 
+// orphanClaudes returns the pids of processes named claude whose parent is init.
+func orphanClaudes() map[int]bool {
+	m := map[int]bool{}
+	out, _ := exec.Command("ps", "-axo", "pid=,ppid=,command=").Output()
+	for _, l := range strings.Split(string(out), "\n") {
+		var pid int
+		if f := strings.Fields(l); len(f) == 3 && f[1] == "1" && f[2] == "claude" {
+			fmt.Sscan(f[0], &pid)
+			m[pid] = true
+		}
+	}
+	return m
+}
+
 // TestMain lets the test binary stand in for an agent (sleeps) or for a pod (runs an agent child).
 func TestMain(m *testing.M) {
 	switch {
@@ -36,16 +50,18 @@ func TestMain(m *testing.M) {
 		c.Run()
 		return
 	}
+	before := orphanClaudes()
 	code := m.Run()
 	// Guard: no stand-in claude (a copy of this test binary) may outlive its test.
+	// Only orphans that are new since start and run adopt.test count; a user's own orphans do not.
 	time.Sleep(200 * time.Millisecond)
-	out, _ := exec.Command("ps", "-axo", "ppid=,command=").Output()
-	for _, l := range strings.Split(string(out), "\n") {
-		if f := strings.Fields(l); len(f) == 2 && f[0] == "1" && f[1] == "claude" {
-			if o, _ := exec.Command("lsof", "-c", "adopt.te", "-a", "-d", "txt", "-Fn").Output(); strings.Contains(string(o), "/adopt.test") {
-				fmt.Fprintln(os.Stderr, "LEAK: orphan stand-in claude process left behind")
-				code = 1
-			}
+	for pid := range orphanClaudes() {
+		if before[pid] {
+			continue
+		}
+		if o, _ := exec.Command("lsof", "-p", fmt.Sprint(pid), "-Fn").Output(); strings.Contains(string(o), "/adopt.test") {
+			fmt.Fprintf(os.Stderr, "LEAK: orphan stand-in claude process %d left behind\n", pid)
+			code = 1
 		}
 	}
 	os.Exit(code)
@@ -577,5 +593,28 @@ func TestCryopodCmdPrefersStablePath(t *testing.T) {
 	t.Setenv("PATH", other+":/usr/bin:/bin")
 	if got := absCryopod(); got != shellQuote(real) {
 		t.Errorf("got %s want %s", got, shellQuote(real))
+	}
+}
+
+func TestPromptContinuationLines(t *testing.T) {
+	cases := []struct {
+		name, body string
+		empty      bool
+	}{
+		{"typed continuation", "❯\u00a0\nmore text\n", false},
+		{"faint continuation", "❯\u00a0\n\x1b[2mmore hint\x1b[0m\n", true},
+		{"blank continuation", "❯ \n   \n", true},
+		{"continuation with box edges", "❯ \n│ │\n", true},
+		{"typed on second of three", "❯ \n\nlast\n", false},
+		{"pipe typed after prompt", "❯ a|\n", false},
+		{"pipe typed mid line", "❯ | a\n", false},
+		{"box edge at end", "❯ │\n", true},
+		{"faint then edge", "❯ \x1b[2mhint\x1b[0m │\n", true},
+		{"edge then text", "❯ │ x\n", false},
+	}
+	for _, c := range cases {
+		if got := promptEmpty(history + rule + "\n" + c.body + rule + "\n  ? for shortcuts\n"); got != c.empty {
+			t.Errorf("%s: got %v", c.name, got)
+		}
 	}
 }
