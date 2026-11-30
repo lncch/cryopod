@@ -72,7 +72,7 @@ var cryopodCmd = absCryopod
 func absCryopod() string {
 	exe, err := os.Executable()
 	if err != nil {
-		return "cryopod"
+		return ""
 	}
 	if r, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = r
@@ -126,6 +126,10 @@ func underPod(t procs.Table, pid int) (bool, error) {
 	for p := range t.Ancestors(pid) {
 		path, err := procs.ExecPath(p)
 		if err != nil {
+			// Pods run as the current user, so another user's process (login, launchd) cannot be one.
+			if t[p].UID != os.Getuid() {
+				continue
+			}
 			return false, err
 		}
 		if filepath.Base(path) == "cryopod" {
@@ -190,7 +194,11 @@ func evaluate(m mux, p pane, t procs.Table, self map[int]bool) Candidate {
 	for i := range parts {
 		parts[i] = shellQuote(parts[i])
 	}
-	c.Command = cryopodCmd() + " run " + strings.Join(parts, " ")
+	bin0 := cryopodCmd()
+	if bin0 == "" {
+		return skip("cannot find the cryopod executable")
+	}
+	c.Command = bin0 + " run " + strings.Join(parts, " ")
 	if m.read == nil {
 		c.Skip = PlainTab
 	} else if p.name == "claude" {

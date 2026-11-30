@@ -11,9 +11,9 @@ import (
 )
 
 type Proc struct {
-	PID, PPID, RSSKB int
-	Elapsed          time.Duration
-	Comm, Args       string
+	PID, PPID, RSSKB, UID int
+	Elapsed               time.Duration
+	Comm, Args            string
 }
 
 type Table map[int]Proc
@@ -43,29 +43,30 @@ func parseEtime(s string) (time.Duration, error) {
 
 // Snapshot lists every process with one ps call.
 func Snapshot() (Table, error) {
-	out, err := exec.Command("ps", "-axo", "pid=,ppid=,rss=,etime=,args=").Output()
+	out, err := exec.Command("ps", "-axo", "pid=,ppid=,uid=,rss=,etime=,args=").Output()
 	if err != nil {
 		return nil, err
 	}
 	t := Table{}
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
-		if len(f) < 5 {
+		if len(f) < 6 {
 			continue
 		}
 		pid, e1 := strconv.Atoi(f[0])
 		ppid, e2 := strconv.Atoi(f[1])
-		rss, e3 := strconv.Atoi(f[2])
-		el, e4 := parseEtime(f[3])
-		if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+		uid, e5 := strconv.Atoi(f[2])
+		rss, e3 := strconv.Atoi(f[3])
+		el, e4 := parseEtime(f[4])
+		if e1 != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil {
 			continue
 		}
 		// args is the rest of the line after four fields, spaces kept.
 		args := strings.TrimSpace(line)
-		for i := 0; i < 4; i++ {
+		for i := 0; i < 5; i++ {
 			args = strings.TrimSpace(args[strings.IndexAny(args, " \t"):])
 		}
-		t[pid] = Proc{pid, ppid, rss, el, strings.TrimLeft(filepath.Base(f[4]), "-"), args}
+		t[pid] = Proc{pid, ppid, rss, uid, el, strings.TrimLeft(filepath.Base(f[5]), "-"), args}
 	}
 	return t, nil
 }

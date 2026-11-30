@@ -114,3 +114,13 @@ func TestTrimDeleted(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestSnapshotUID(t *testing.T) {
+	tb, err := Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tb[os.Getpid()].UID; got != os.Getuid() {
+		t.Errorf("uid %d, want %d", got, os.Getuid())
+	}
+}

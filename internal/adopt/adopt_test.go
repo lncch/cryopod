@@ -380,12 +380,31 @@ func TestUnverifiedNeedsFlag(t *testing.T) {
 }
 
 func TestUnknownExecFailsClosed(t *testing.T) {
-	tb := procs.Table{1 << 22: {PID: 1 << 22, PPID: 1}}
-	if pod, err := underPod(tb, 1<<22); pod || err == nil {
-		t.Errorf("pod=%v err=%v", pod, err)
+	me := os.Getuid()
+	same := procs.Table{1 << 22: {PID: 1 << 22, PPID: 1, UID: me}}
+	if pod, err := underPod(same, 1<<22); pod || err == nil {
+		t.Errorf("same user: pod=%v err=%v", pod, err)
 	}
-	c := evaluate(mux{name: "x"}, pane{id: "p", pid: 1 << 22, name: "claude"}, tb, nil)
+	c := evaluate(mux{name: "x"}, pane{id: "p", pid: 1 << 22, name: "claude"}, same, nil)
 	if c.Skip != "cannot tell if it is under a pod" {
 		t.Errorf("skip %q", c.Skip)
+	}
+	// A root-owned ancestor (login) whose exec path cannot be read is not a pod.
+	other := procs.Table{1 << 22: {PID: 1 << 22, PPID: 1, UID: me + 1}}
+	if pod, err := underPod(other, 1<<22); pod || err != nil {
+		t.Errorf("other user: pod=%v err=%v", pod, err)
+	}
+}
+
+func TestNoExecutableSkips(t *testing.T) {
+	e := setup(t)
+	cryopodCmd = func() string { return "" }
+	pid := agent(t)
+	herdrFixtures(t, e, map[string]int{"w": pid})
+	infoFor(map[int]*agents.Info{pid: idle("S")})
+	e.file(t, "screen_w", "❯\n")
+	cs, _ := Find()
+	if s := byPane(cs)["w"].Skip; s != "cannot find the cryopod executable" {
+		t.Errorf("skip %q", s)
 	}
 }
