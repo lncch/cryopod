@@ -3,6 +3,12 @@
 set -eu
 
 die() { echo "cryopod install: $*" >&2; exit 1; }
+local_base=""
+# Real downloads must be https, including redirects. Local test bases skip that.
+fetch() {
+  if [ -n "$local_base" ]; then curl -fsSL "$@"
+  else curl --proto '=https' --proto-redir '=https' -fsSL "$@"; fi
+}
 
 case "$(uname -s)" in
   Darwin) os=darwin ;;
@@ -17,19 +23,16 @@ esac
 
 repo=lncch/cryopod
 tag=${CRYOPOD_VERSION:-}
-# Force https for real downloads. Local test bases (below) drop this.
-proto="--proto =https --proto-redir =https"
 if [ -n "${CRYOPOD_DOWNLOAD_BASE:-}" ]; then
   case "$CRYOPOD_DOWNLOAD_BASE" in
     https://*) ;;
-    http://localhost[:/]* | http://127.0.0.1[:/]* | file://*) proto="" ;;
+    http://localhost | http://localhost[:/]* | http://127.0.0.1 | http://127.0.0.1[:/]* | file://*) local_base=1 ;;
     *) die "CRYOPOD_DOWNLOAD_BASE must be https://, http://localhost, http://127.0.0.1 or file://" ;;
   esac
   echo "WARNING: using CRYOPOD_DOWNLOAD_BASE=$CRYOPOD_DOWNLOAD_BASE (not the official release). Use only for testing." >&2
 fi
 if [ -z "$tag" ]; then
-  # shellcheck disable=SC2086
-  tag=$(curl $proto -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") || die "cannot find the latest release"
+    tag=$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") || die "cannot find the latest release"
   tag=${tag##*/}
 fi
 case "$tag" in v[0-9]*) ;; *) die "no release found (got '$tag')" ;; esac
@@ -41,10 +44,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 echo "Downloading cryopod $version for $os/$arch"
-# shellcheck disable=SC2086
-curl $proto -fsSL -o "$tmp/$name" "$base/$name" || die "download failed: $base/$name"
-# shellcheck disable=SC2086
-curl $proto -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt" || die "download failed: $base/checksums.txt"
+fetch -o "$tmp/$name" "$base/$name" || die "download failed: $base/$name"
+fetch -o "$tmp/checksums.txt" "$base/checksums.txt" || die "download failed: $base/checksums.txt"
 
 want=$(awk -v f="$name" '$2 == f { print $1 }' "$tmp/checksums.txt")
 [ -n "$want" ] || die "$name is not in checksums.txt"
