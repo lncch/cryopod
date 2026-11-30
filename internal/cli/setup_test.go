@@ -43,7 +43,7 @@ func TestSetupAsksAndWrites(t *testing.T) {
 	}
 	_, out := setupWith(t, "YES\n", true)
 	got := read(t, rc)
-	if strings.Count(got, startMarker) != 1 || !strings.Contains(got, `eval "$(cryopod alias)"`) || !strings.HasPrefix(got, "export A=1\n") {
+	if strings.Count(got, startMarker) != 1 || !strings.Contains(got, `command -v cryopod >/dev/null 2>&1 && eval "$(cryopod alias)"`) || !strings.HasPrefix(got, "export A=1\n") {
 		t.Fatalf("bad file: %q", got)
 	}
 	if !strings.Contains(out, "Add it? [y/N] ") {
@@ -82,7 +82,7 @@ func TestSetupFishAndUnknown(t *testing.T) {
 	home := env(t, "/usr/bin/fish")
 	setupWith(t, "", false, "--yes")
 	got := read(t, filepath.Join(home, ".config/fish/config.fish"))
-	if !strings.Contains(got, "cryopod alias --fish | source") {
+	if !strings.Contains(got, "type -q cryopod; and cryopod alias --fish | source") {
 		t.Fatalf("fish: %q", got)
 	}
 	home = env(t, "/bin/nu")
@@ -153,5 +153,15 @@ func TestAliasOnlyInstalledAgents(t *testing.T) {
 	aliasRun([]string{"--fish"}, &out)
 	if out.String() != "alias codex 'cryopod run codex'\n" {
 		t.Fatalf("%q", out.String())
+	}
+}
+
+func TestUninstallRemovesOldUnguardedBlock(t *testing.T) {
+	home := env(t, "/bin/zsh")
+	rc := filepath.Join(home, ".zshrc")
+	os.WriteFile(rc, []byte("a\n"+startMarker+"\neval \"$(cryopod alias)\"\n"+endMarker+"\nb\n"), 0o644)
+	var out bytes.Buffer
+	if uninstallRun(&out) != 0 || read(t, rc) != "a\nb\n" {
+		t.Fatalf("got %q", read(t, rc))
 	}
 }
