@@ -72,10 +72,12 @@ type loop struct {
 	drawnAt time.Time
 	qAt     time.Time // when a lone q arrived; zero when none waits
 	qKey    byte
-	// a freeze whose SIGTERM outlived termWait: when the agent exits, the freeze finishes
+	// a freeze whose SIGTERM outlived termWait: if the agent exits within 2 x termWait of the
+	// SIGTERM and the user sent it nothing meanwhile, the freeze finishes
 	termWait time.Duration
 	pending  *agents.Info
 	pendMB   int
+	pendAt   time.Time // when that SIGTERM was sent
 	// tick checks read ps and the session store off the loop, so keys never wait on them
 	facts      chan facts
 	gathering  bool
@@ -223,7 +225,7 @@ func (l *loop) run(args []string) int {
 			l.scr.print("\r\n   Left closed. To open it later:\r\n     " + ShellQuote(l.p.Resume) + "\r\n\r\n")
 			return 0
 		case <-exited:
-			if l.pending != nil { // the freeze's SIGTERM took longer than termWait
+			if l.freezePending() { // the freeze's SIGTERM took longer than termWait
 				l.finishFreeze(*l.pending, l.pendMB)
 				continue
 			}
@@ -263,6 +265,9 @@ func (l *loop) key(b []byte, at time.Time) {
 		case !focused && l.qAt.IsZero() && (string(b) == "q" || string(b) == "Q") && at.After(l.drawnAt):
 			l.qAt, l.qKey = at, b[0] // closes unless more keys follow within qQuiet
 		default:
+			if !l.qAt.IsZero() { // a waiting q is a wake key too, in order
+				b = append([]byte{l.qKey}, b...)
+			}
 			l.thaw(b) // keys typed before the frozen screen was drawn are always wake keys
 		}
 		return
@@ -283,7 +288,16 @@ func (l *loop) send(b []byte) {
 		}
 	}
 	l.lastKey = time.Now()
+	l.pending = nil // the user is working in the agent: a later exit is theirs, not the freeze's
 	l.cur.in <- b
+}
+
+// freezePending reports a freeze still waiting for the agent; it expires 2 x termWait after the SIGTERM.
+func (l *loop) freezePending() bool {
+	if l.pending != nil && time.Since(l.pendAt) >= 2*l.termWait {
+		l.pending = nil
+	}
+	return l.pending != nil
 }
 
 // deliverWhenReady sends queued keys once the thawed agent's first output went quiet.
@@ -325,7 +339,7 @@ func (l *loop) evaluate(f facts, minIdle time.Duration, force bool, caller int) 
 	if l.waking {
 		return "the agent is starting", nil
 	}
-	if l.pending != nil {
+	if l.freezePending() {
 		return "a freeze is waiting for the agent to exit", nil
 	}
 	if f.err != nil {
@@ -364,10 +378,11 @@ func (l *loop) freezeWith(f facts, minIdle time.Duration, force bool, caller int
 func (l *loop) stopAgent(info agents.Info, mb int) string {
 	c := l.cur
 	c.cmd.Process.Signal(syscall.SIGTERM) // agents save as they go; SIGTERM lets them finish
+	sent := time.Now()
 	select {
 	case <-c.exited:
 	case <-time.After(l.termWait):
-		l.pending, l.pendMB = &info, mb // if it exits later, the freeze finishes then
+		l.pending, l.pendMB, l.pendAt = &info, mb, sent // if it exits soon, the freeze finishes then
 		return fmt.Sprintf("the agent did not exit within %g s, so it was left running", l.termWait.Seconds())
 	}
 	l.finishFreeze(info, mb)
@@ -395,10 +410,7 @@ func (l *loop) thaw(keys []byte) error {
 	if l.cfg.WakeOnFocus {
 		l.scr.print(focusOff)
 	}
-	if !l.qAt.IsZero() { // a waiting q is a wake key too, in order
-		keys = append([]byte{l.qKey}, keys...)
-		l.qAt = time.Time{}
-	}
+	l.qAt = time.Time{} // key thaws already put a waiting q in keys; a socket thaw drops it
 	l.scr.print(clear)
 	if err := l.start(l.p.Resume[1:]); err != nil {
 		l.scr.print(fmt.Sprintf("\r\n   Could not start %s: %v\r\n   Press any key to try again.   (q: stay closed)\r\n\r\n   ", l.name, err))

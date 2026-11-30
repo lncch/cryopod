@@ -548,9 +548,10 @@ func TestQBeforeFrozenScreenThaws(t *testing.T) {
 	p.waitInput("q")
 }
 
-// An agent that exits after the SIGTERM wait still ends frozen, with a resume command.
+// An agent that exits after the SIGTERM wait (but within 2 x the wait, with no keys from the
+// user) still ends frozen, with a resume command.
 func TestSlowExitStillFreezes(t *testing.T) {
-	p := startPod(t, "FAKE_TERM_DELAY=2s", "CRYOPOD_TERM_WAIT=500ms")
+	p := startPod(t, "FAKE_TERM_DELAY=1500ms", "CRYOPOD_TERM_WAIT=1s")
 	sid := p.starts()[0]["sid"].(string)
 	if out := p.cli("freeze", p.id(), "--force"); !strings.Contains(out, "did not exit") {
 		t.Fatalf("freeze should report the slow exit: %s", out)
@@ -565,4 +566,55 @@ func TestSlowExitStillFreezes(t *testing.T) {
 		t.Fatalf("exit code %d", code)
 	}
 	p.waitOut("--resume "+sid, 2*time.Second)
+}
+
+// The user types into an agent that survived the freeze's SIGTERM: its later exit ends the pod
+// normally, with no frozen screen.
+func TestSlowExitAfterTypingEndsPod(t *testing.T) {
+	p := startPod(t, "FAKE_TERM_DELAY=1700ms", "CRYOPOD_TERM_WAIT=1s")
+	if out := p.cli("freeze", p.id(), "--force"); !strings.Contains(out, "did not exit") {
+		t.Fatalf("freeze should report the slow exit: %s", out)
+	}
+	p.write("x")
+	p.waitInput("x")
+	p.waitExit(10 * time.Second)
+	if strings.Contains(p.out.String(), "Press any key to thaw") {
+		t.Fatalf("frozen screen after the user typed; output:\n%q", p.out.String())
+	}
+}
+
+// After 2 x the wait the pending freeze expires: a new freeze is checked normally.
+func TestPendingFreezeExpires(t *testing.T) {
+	p := startPod(t, "FAKE_TERM_DELAY=4s", "CRYOPOD_TERM_WAIT=500ms")
+	if out := p.cli("freeze", p.id(), "--force"); !strings.Contains(out, "did not exit") {
+		t.Fatalf("freeze should report the slow exit: %s", out)
+	}
+	time.Sleep(1200 * time.Millisecond) // past 2 x 500 ms
+	out := p.cli("freeze", p.id(), "--force")
+	if strings.Contains(out, "a freeze is waiting") || !strings.Contains(out, "did not exit") {
+		t.Fatalf("second freeze was not checked normally: %s", out)
+	}
+}
+
+// A socket thaw inside the q window drops the waiting q: the agent never reads it.
+func TestSocketThawDropsWaitingQ(t *testing.T) {
+	p := startPod(t)
+	p.freezeForce()
+	p.write("q")
+	time.Sleep(50 * time.Millisecond) // the pod has read q; the 300 ms window is open
+	if out := p.cli("thaw", p.id()); !strings.Contains(out, "thawed") {
+		t.Fatalf("thaw: %s", out)
+	}
+	if !waitFor(10*time.Second, func() bool { return len(p.starts()) == 2 }) {
+		t.Fatal("agent not restarted")
+	}
+	time.Sleep(time.Second) // past the readiness wait, when queued keys would be sent
+	for _, e := range p.log() {
+		if in, ok := e["input"].(string); ok && strings.Contains(in, "q") {
+			t.Fatalf("the waiting q reached the agent: %q", in)
+		}
+	}
+	if strings.Contains(p.out.String(), "Left closed") {
+		t.Fatal("pod closed")
+	}
 }
