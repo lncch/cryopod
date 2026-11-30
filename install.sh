@@ -17,8 +17,19 @@ esac
 
 repo=lncch/cryopod
 tag=${CRYOPOD_VERSION:-}
+# Force https for real downloads. Local test bases (below) drop this.
+proto="--proto =https --proto-redir =https"
+if [ -n "${CRYOPOD_DOWNLOAD_BASE:-}" ]; then
+  case "$CRYOPOD_DOWNLOAD_BASE" in
+    https://*) ;;
+    http://localhost[:/]* | http://127.0.0.1[:/]* | file://*) proto="" ;;
+    *) die "CRYOPOD_DOWNLOAD_BASE must be https://, http://localhost, http://127.0.0.1 or file://" ;;
+  esac
+  echo "WARNING: using CRYOPOD_DOWNLOAD_BASE=$CRYOPOD_DOWNLOAD_BASE (not the official release). Use only for testing." >&2
+fi
 if [ -z "$tag" ]; then
-  tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") || die "cannot find the latest release"
+  # shellcheck disable=SC2086
+  tag=$(curl $proto -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") || die "cannot find the latest release"
   tag=${tag##*/}
 fi
 case "$tag" in v[0-9]*) ;; *) die "no release found (got '$tag')" ;; esac
@@ -30,15 +41,19 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 echo "Downloading cryopod $version for $os/$arch"
-curl -fsSL -o "$tmp/$name" "$base/$name" || die "download failed: $base/$name"
-curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt" || die "download failed: $base/checksums.txt"
+# shellcheck disable=SC2086
+curl $proto -fsSL -o "$tmp/$name" "$base/$name" || die "download failed: $base/$name"
+# shellcheck disable=SC2086
+curl $proto -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt" || die "download failed: $base/checksums.txt"
 
 want=$(awk -v f="$name" '$2 == f { print $1 }' "$tmp/checksums.txt")
 [ -n "$want" ] || die "$name is not in checksums.txt"
 if command -v sha256sum >/dev/null 2>&1; then
   got=$(sha256sum "$tmp/$name" | awk '{ print $1 }')
-else
+elif command -v shasum >/dev/null 2>&1; then
   got=$(shasum -a 256 "$tmp/$name" | awk '{ print $1 }')
+else
+  die "need sha256sum or shasum to verify the download"
 fi
 [ "$got" = "$want" ] || die "checksum mismatch for $name (expected $want, got $got)"
 
