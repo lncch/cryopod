@@ -121,13 +121,18 @@ fn spawn_sender(tx: &Sender<Event>, f: impl FnOnce(Sender<Event>) + Send + 'stat
 }
 
 fn event_loop(rx: &Receiver<Event>, master: &OwnedFd, pid: Pid) -> i32 {
+    // The PTY read often ends before wait() returns; then there is nothing left to drain.
+    let mut output_done = false;
     loop {
         let Ok(event) = rx.recv() else { return 1 };
         match event {
             Event::Exited(status) => {
-                drain(rx);
+                if !output_done {
+                    drain(rx);
+                }
                 return exit_code(status);
             }
+            Event::OutputDone => output_done = true,
             Event::Signal(SIGWINCH) => {
                 if let Ok(ws) = sys::winsize(io::stdin()) {
                     let _ = sys::set_winsize(master, &ws);
@@ -136,7 +141,7 @@ fn event_loop(rx: &Receiver<Event>, master: &OwnedFd, pid: Pid) -> i32 {
             Event::Signal(sig @ (SIGHUP | SIGTERM)) => return hangup(rx, pid, sig),
             Event::InputClosed => return hangup(rx, pid, SIGHUP),
             // SIGINT, SIGQUIT: ignored, so the terminal is never left raw.
-            Event::Signal(_) | Event::OutputDone => {}
+            Event::Signal(_) => {}
         }
     }
 }

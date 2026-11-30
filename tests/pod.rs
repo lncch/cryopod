@@ -416,6 +416,24 @@ fn pod_proxies_keys_resizes_and_exits_with_agent() {
     assert_restored(&pty.termios(), &before);
 }
 
+/// The pod must not sit out the 2 s drain wait when the agent's output already ended.
+#[test]
+fn pod_exits_promptly_after_agent() {
+    for _ in 0..3 {
+        let s = Scratch::new();
+        let pty = Pty::new();
+        let (mut child, agent) = start_pod(&s, &pty, &[]);
+        let killed = Instant::now();
+        kill(Pid::from_raw(agent), Signal::SIGKILL).unwrap();
+        wait_exit(&mut child);
+        let took = killed.elapsed();
+        assert!(
+            took < Duration::from_secs(1),
+            "pod exited {took:?} after the agent"
+        );
+    }
+}
+
 #[test]
 fn pod_exit_code_is_128_plus_agent_signal() {
     let s = Scratch::new();
