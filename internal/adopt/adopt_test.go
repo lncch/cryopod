@@ -36,7 +36,19 @@ func TestMain(m *testing.M) {
 		c.Run()
 		return
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	// Guard: no stand-in claude (a copy of this test binary) may outlive its test.
+	time.Sleep(200 * time.Millisecond)
+	out, _ := exec.Command("ps", "-axo", "ppid=,command=").Output()
+	for _, l := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "1" && f[1] == "claude" {
+			if o, _ := exec.Command("lsof", "-c", "adopt.te", "-a", "-d", "txt", "-Fn").Output(); strings.Contains(string(o), "/adopt.test") {
+				fmt.Fprintln(os.Stderr, "LEAK: orphan stand-in claude process left behind")
+				code = 1
+			}
+		}
+	}
+	os.Exit(code)
 }
 
 type env struct{ dir string }
@@ -91,11 +103,12 @@ func agent(t *testing.T, args ...string) int {
 	c := exec.Command(os.Args[0])
 	c.Args = append([]string{"claude"}, args...)
 	c.Env = []string{"STUB_SLEEP=1"}
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go c.Wait()
-	t.Cleanup(func() { c.Process.Kill() })
+	t.Cleanup(func() { syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }) // whole group: a pod's agent child too
 	return c.Process.Pid
 }
 
@@ -268,11 +281,12 @@ func TestUnderPod(t *testing.T) {
 	c := exec.Command(pod)
 	c.Args = []string{"claude"}
 	c.Env = []string{"STUB_POD=" + os.Args[0]}
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go c.Wait()
-	t.Cleanup(func() { c.Process.Kill() })
+	t.Cleanup(func() { syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }) // whole group: a pod's agent child too
 	var child int
 	for i := 0; i < 100 && child == 0; i++ {
 		time.Sleep(50 * time.Millisecond)
@@ -459,11 +473,12 @@ func TestPlainTabsSkipPods(t *testing.T) {
 	c := exec.Command(pod)
 	c.Args = []string{"claude"}
 	c.Env = []string{"STUB_SLEEP=1"}
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go c.Wait()
-	t.Cleanup(func() { c.Process.Kill() })
+	t.Cleanup(func() { syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }) // whole group: a pod's agent child too
 	time.Sleep(200 * time.Millisecond)
 	t0, err := procs.Snapshot()
 	if err != nil {
