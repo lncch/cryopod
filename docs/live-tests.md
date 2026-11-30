@@ -36,7 +36,7 @@ Run 2026-11-30, Claude Code 2.1.332, macOS. State dir `live9-state`, private tmu
 |---|---|---|---|---|
 | 1 | 171.8 us | 221.1 us | 49.3 us | 10 ms |
 
-Result: PASS.
+Result: PASS. These numbers are from one run only.
 
 ### Live checks
 
@@ -57,7 +57,22 @@ set again on the live server before the focus injections. The pod itself froze b
 setting, so "no instant thaw when focus reporting is enabled" was checked from that point
 on (frozen for 40 s with focus-events on, before any injected event).
 
+### Transcript recount after all thaws (added after review)
+
+Run after the live sessions ended, read-only, no new Claude sessions: count `type: "user"`
+lines whose `message.content` is a string, per session file in `~/.claude/projects/*live9/`.
+
+| Session | Where | Plain user messages | Which |
+|---|---|---|---|
+| 41721f78 | after freeze, command thaw, freeze, key thaw (`z`), unsent `draft` check | 1 | `reply with only the word: pineapple`. The `z` and `draft` were typed without Enter, so they were never sent. |
+| c8ea25bc | auto-freeze pod, thawed by key `x` | 1 | `reply with only the word: mango`. |
+
+Not recorded: a count taken between each thaw (only the final count per session). Session
+bab25687 (herdr pod) and the wake_on_focus pod (kiwi) were not counted.
+
 ### Not yet tested live
+
+- A real terminal focus change (only injected focus escape sequences were tested).
 
 - Codex: after 2026-12-19.
 - Gemini: needs sign-in.
