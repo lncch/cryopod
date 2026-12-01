@@ -229,6 +229,11 @@ fn grok_resume_argv() {
         g.resume_argv("grok", &strings(&["-c", "-m", "x"]), &empty),
         ["grok", "-m", "x"]
     );
+    // a bare `-r` (its value is optional) does not swallow the next flag
+    assert_eq!(
+        g.resume_argv("grok", &strings(&["-r", "-m", "x"]), &info("SID")),
+        ["grok", "-m", "x", "--resume", "SID"]
+    );
 }
 
 // ---- kilo ----

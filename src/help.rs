@@ -120,7 +120,10 @@ fn add_flags(s: &str, flags: &mut HashMap<String, Kind>) {
     let (head, tail) = gap.map_or((s, ""), |i| s.split_at(i));
     let names = head.split_once('<').map_or(head, |(n, _)| n);
     let names = names.split_once('[').map_or(names, |(n, _)| n);
-    let kind = if head.contains('<') {
+    // clap writes an optional value as `[<NAME>]`
+    let kind = if head.contains("[<") {
+        Kind::Optional
+    } else if head.contains('<') {
         if head.contains("...") {
             Kind::Many
         } else {
@@ -662,6 +665,19 @@ Options:
         assert_eq!(h.flags["-m"], Kind::Value);
         assert_eq!(h.flags["-c"], Kind::Value);
         assert_eq!(h.cmds, set(&["exec", "e", "resume"]));
+    }
+
+    /// clap writes an optional value as `[<NAME>]` (grok's `-r, --resume [<ID>]`): a bare `-r`
+    /// must not take the next word with it.
+    #[test]
+    fn clap_optional_value() {
+        let f = flags(
+            "  -r, --resume [<SESSION_ID>]  Resume\n  -m <M>  Model\n",
+            "grok",
+        );
+        assert_eq!(f["-r"], Kind::Optional);
+        assert_eq!(f["--resume"], Kind::Optional);
+        assert_eq!(f["-m"], Kind::Value);
     }
 
     #[test]
