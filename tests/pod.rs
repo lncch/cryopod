@@ -795,3 +795,32 @@ fn pod_socket_is_bound_before_the_pod_file_appears() {
         assert_eq!(wait_exit(&mut child).code(), Some(143));
     }
 }
+
+/// When the agent cannot start and `wake_on_focus` is on, the pod still writes focus-off, as
+/// Go's deferred `focusOff` did (no agent running counts as frozen there).
+#[test]
+fn start_failure_with_wake_on_focus_turns_focus_reporting_off() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new();
+    let cfg = s.dir.join("home/.config/cryopod");
+    fs::create_dir_all(&cfg).expect("create config dir");
+    fs::write(cfg.join("config.toml"), "wake_on_focus = true\n").expect("write config");
+    // found on PATH, but exec fails: its interpreter does not exist
+    let bin = s.dir.join("badbin");
+    fs::create_dir_all(&bin).expect("create badbin");
+    fs::write(bin.join("claude"), "#!/nonexistent/interpreter\n").expect("write claude");
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).expect("chmod");
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    cmd.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    let mut child = pty.spawn(cmd);
+    assert_eq!(wait_exit(&mut child).code(), Some(1));
+    pty.wait_for("cryopod: start claude:");
+    pty.wait_for("\x1b[?1004l");
+    let out = pty.output();
+    let at = out.find("cryopod: start claude:").expect("start error");
+    assert!(
+        out[at..].contains("\x1b[?1004l"),
+        "focus-off must follow the start error: {out:?}"
+    );
+}

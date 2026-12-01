@@ -198,6 +198,10 @@ impl Loop {
         .ok();
         if let Err(e) = self.start(args) {
             eprint!("cryopod: start {}: {e}\r\n", self.set.name);
+            // no agent runs, so Go's deferred focusOff fired here too
+            if self.set.cfg.wake_on_focus {
+                self.sinks.screen.focus_off();
+            }
             if let Some(s) = server {
                 s.stop();
             }
