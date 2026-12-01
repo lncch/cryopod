@@ -28,10 +28,13 @@ func roundTrips(t *testing.T, name string, args []string, n int) time.Duration {
 		b := make([]byte, 4096)
 		for {
 			k, err := ptmx.Read(b)
+			// Store the bytes before signalling them: the READY wait below
+			// checks acc on each signal, so signalling first could miss the
+			// last byte and wait out the deadline (seen once in an amd64 run).
+			acc.Write(b[:k])
 			for i := 0; i < k; i++ {
 				ch <- struct{}{}
 			}
-			acc.Write(b[:k])
 			if err != nil {
 				return
 			}
