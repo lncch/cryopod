@@ -11,7 +11,7 @@ use serde::Deserialize;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use super::{born_after, list, pick, Agent, Base, FindError, Info, PodView};
+use super::{born_after, list, null_as_default, pick, Agent, Base, FindError, Info, PodView};
 use crate::help::{self, Positionals};
 
 pub(super) struct Gemini(pub(super) Base);
@@ -57,9 +57,12 @@ fn is_uuid(s: &str) -> bool {
 #[serde(default)]
 struct Head {
     #[serde(rename = "sessionId")]
+    #[serde(deserialize_with = "null_as_default")]
     session_id: String,
     #[serde(rename = "startTime")]
+    #[serde(deserialize_with = "null_as_default")]
     start_time: String,
+    #[serde(deserialize_with = "null_as_default")]
     kind: String,
 }
 

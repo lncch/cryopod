@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use serde::Deserialize;
 
-use super::{from_unix_ms_f64, list, Agent, Base, FindError, Info, PodView};
+use super::{from_unix_ms_f64, list, null_as_default, Agent, Base, FindError, Info, PodView};
 use crate::help::Positionals;
 
 pub(super) struct Claude(pub(super) Base);
@@ -35,15 +35,21 @@ impl Claude {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct PidFile {
+    #[serde(deserialize_with = "null_as_default")]
     pid: i32,
     #[serde(rename = "sessionId")]
+    #[serde(deserialize_with = "null_as_default")]
     session_id: String,
+    #[serde(deserialize_with = "null_as_default")]
     name: String,
+    #[serde(deserialize_with = "null_as_default")]
     status: String,
     #[serde(rename = "updatedAt")]
+    #[serde(deserialize_with = "null_as_default")]
     updated_at: f64,
     /// Set while Remote Control is on.
     #[serde(rename = "bridgeSessionId")]
+    #[serde(deserialize_with = "null_as_default")]
     bridge: String,
 }
 

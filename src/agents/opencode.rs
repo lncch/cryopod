@@ -7,39 +7,47 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
 
 use super::{
-    born_after, clean_path, from_unix_ms_f64, pick, Agent, Base, FindError, Info, PodView,
+    born_after, clean_path, from_unix_ms_f64, null_as_default, pick, Agent, Base, FindError, Info,
+    PodView,
 };
 use crate::help::{self, Positionals};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) struct OpenCode(pub(super) Base);
+/// The `Duration` is the `session list` deadline (a field so tests can shorten it).
+pub(super) struct OpenCode(pub(super) Base, pub(super) Duration);
 
 impl OpenCode {
     pub(super) fn new(bin: &Path, state_dir: &Path) -> OpenCode {
         let mut b = Base::new("opencode", bin, state_dir);
         b.drop = HashSet::from(["-c", "--continue", "-s", "--session", "--fork", "--prompt"]);
-        OpenCode(b)
+        OpenCode(b, LIST_TIMEOUT)
     }
 }
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 struct Session {
+    #[serde(deserialize_with = "null_as_default")]
     id: String,
+    #[serde(deserialize_with = "null_as_default")]
     title: String,
+    #[serde(deserialize_with = "null_as_default")]
     directory: String,
+    #[serde(deserialize_with = "null_as_default")]
     created: f64,
+    #[serde(deserialize_with = "null_as_default")]
     updated: f64,
 }
 
-/// Runs `cmd` and returns its stdout; `None` if it did not start, failed or took longer than
-/// `timeout` (then it is killed).
+/// Runs `cmd` and returns its stdout; `None` if it did not start, failed or did not finish
+/// within `timeout` (then it is killed and reaped). The deadline covers the whole run, so a
+/// child that closes stdout but never exits cannot hold the caller.
 pub(super) fn output(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
     let mut child = cmd
         .stdin(Stdio::null())
@@ -54,12 +62,21 @@ pub(super) fn output(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
         let _ = stdout.read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
-    let Ok(buf) = rx.recv_timeout(timeout) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    };
-    child.wait().ok()?.success().then_some(buf)
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let buf = rx.recv_timeout(Duration::from_secs(1)).ok()?;
+                return status.success().then_some(buf);
+            }
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 impl Agent for OpenCode {
@@ -90,7 +107,7 @@ impl Agent for OpenCode {
         cmd.args(["session", "list", "--format", "json", "-n", "50"])
             .current_dir(&pod.cwd);
         // opencode not runnable, or unreadable output: no session to report.
-        let Some(out) = output(cmd, LIST_TIMEOUT) else {
+        let Some(out) = output(cmd, self.1) else {
             return Ok(None);
         };
         let rows: Vec<Session> = if out.trim_ascii().is_empty() {

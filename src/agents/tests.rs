@@ -1085,3 +1085,87 @@ fn recorded_id_of_empty_value_is_none() {
         Some("ses_2")
     );
 }
+
+// ---- explicit JSON null reads as the zero value, as in Go ----
+
+#[test]
+fn claude_null_fields_read_as_zero_values() {
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/4.json"),
+        r#"{"pid": 4, "sessionId": "s-n", "name": null, "status": null, "bridgeSessionId": null, "updatedAt": null}"#,
+    );
+    let info = find(
+        &claude(),
+        &PodView {
+            child: 4,
+            ..pod(Some(home.path()))
+        },
+    )
+    .unwrap();
+    assert!(info.sid == "s-n" && info.title.is_empty(), "{info:?}");
+    assert!(!info.busy_known && !info.busy && !info.pinned, "{info:?}");
+    assert!(info.empty && info.active.is_none(), "{info:?}");
+}
+
+#[test]
+fn gemini_null_fields_read_as_zero_values() {
+    let home = TempDir::new();
+    let start = rfc3339(now() + Duration::from_secs(1));
+    write(home.path().join("tmp/p/.project_root"), "/w");
+    // kind null = main; startTime null = never new, but still usable as the recorded session
+    write(
+        home.path().join("tmp/p/chats/session-a.jsonl"),
+        &format!("{{\"sessionId\": \"g-a\", \"startTime\": \"{start}\", \"kind\": null}}\n"),
+    );
+    write(
+        home.path().join("tmp/p/chats/session-b.jsonl"),
+        "{\"sessionId\": \"g-b\", \"startTime\": null, \"kind\": null}\n",
+    );
+    assert_eq!(find(&gemini(), &pod(Some(home.path()))).unwrap().sid, "g-a");
+    let p = PodView {
+        recorded: Some("g-b".to_owned()),
+        ..pod(Some(home.path()))
+    };
+    assert!(
+        matches!(gemini().find(&p), Err(FindError::Ambiguous(_))),
+        "g-a is fresh and not g-b"
+    );
+}
+
+#[test]
+fn opencode_null_fields_read_as_zero_values() {
+    let _env = env_lock();
+    let ms = now_ms();
+    let dir = TempDir::new();
+    let d = dir.path().to_str().unwrap();
+    let bin = dir.path().join("opencode");
+    let rows = format!(
+        "[{{\"id\": \"ses_a\", \"title\": null, \"directory\": \"{d}\", \"created\": {}, \"updated\": null}}, \
+          {{\"id\": \"ses_b\", \"title\": null, \"directory\": \"{d}\", \"created\": null, \"updated\": null}}]",
+        ms + 500
+    );
+    write(&bin, &format!("#!/bin/sh\ncat <<'X'\n{rows}\nX\n"));
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = OpenCode::new(&bin, Path::new(""));
+    a.0.set_help(YARGS_HELP, "opencode");
+    // ses_b has created null = 0: not new; ses_a has updated null = epoch
+    let info = find(&a, &oc_pod(&dir)).unwrap();
+    assert!(info.sid == "ses_a" && info.title.is_empty(), "{info:?}");
+    assert_eq!(info.active, Some(UNIX_EPOCH));
+}
+
+#[test]
+fn opencode_that_closes_stdout_but_never_exits_is_killed_at_the_deadline() {
+    let _env = env_lock();
+    let dir = TempDir::new();
+    let bin = dir.path().join("opencode");
+    write(&bin, "#!/bin/sh\nexec >&-\nsleep 60\n");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = OpenCode::new(&bin, Path::new(""));
+    a.0.set_help(YARGS_HELP, "opencode");
+    a.1 = Duration::from_millis(300);
+    let t = std::time::Instant::now();
+    assert!(find(&a, &oc_pod(&dir)).is_none());
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}

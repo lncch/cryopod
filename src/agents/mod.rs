@@ -18,6 +18,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::Deserialize;
+
 use crate::help::{self, Help};
 
 /// What an adapter may know about the pod.
@@ -249,6 +251,15 @@ fn pick<T>(
         return Ok(recorded);
     }
     Ok(fresh.pop())
+}
+
+/// Go's `encoding/json` leaves the zero value for an explicit `null`; serde's `default` does not.
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 /// A session counts as new if it began just before the pod's clock started.
