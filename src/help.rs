@@ -266,7 +266,7 @@ pub(crate) fn positionals(args: &[String], flags: &HashMap<String, Kind>) -> Vec
         } else if !a.contains('=') {
             match word(a, flags).0 {
                 Some(Kind::Value) => {
-                    it.next_if(|v| is_value(v, flags));
+                    it.next_if(|v| is_value(v));
                 }
                 Some(Kind::Many) => while it.next_if(|v| !v.starts_with('-')).is_some() {},
                 _ => {}
@@ -294,10 +294,23 @@ fn word(a: &str, flags: &HashMap<String, Kind>) -> (Option<Kind>, Vec<String>) {
     (kind, names)
 }
 
-/// After a flag that takes a value, the next word is that value unless it is itself a known
-/// flag of the agent (a prompt like "-- fix bug", or a literal `--`, is a value).
-fn is_value(v: &str, flags: &HashMap<String, Kind>) -> bool {
-    !flags.contains_key(flag_name(v))
+/// After a flag that takes a value, the next word is that value unless it is a flag by its
+/// shape (`-x`, `-xyz`, `--long`, `--long=v`) or exactly `--` (the end of the options). A
+/// prompt like "-- fix bug" or "- hello", a number like `-5` or a path is a value. The shape
+/// decides, not the agent's flag table, which may lack switches (Hermes' table lists only
+/// value flags; yargs' `--no-*` negations are never listed).
+fn is_value(v: &str) -> bool {
+    let word = |s: &str, extra: &[u8]| {
+        let mut b = s.bytes();
+        b.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && b.all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
+    };
+    let flag = if let Some(long) = v.strip_prefix("--") {
+        word(long.split_once('=').map_or(long, |(n, _)| n), b"_-")
+    } else {
+        v.strip_prefix('-').is_some_and(|short| word(short, b""))
+    };
+    v != "--" && !flag
 }
 
 /// The flags to start the agent with again: drops the flags in `drop` and the first prompt.
@@ -327,10 +340,10 @@ pub(crate) fn clean(
         let mut take = vec![a.clone()];
         if !a.contains('=') {
             match kind {
-                Some(Kind::Value) => take.extend(it.next_if(|v| is_value(v, flags)).cloned()),
+                Some(Kind::Value) => take.extend(it.next_if(|v| is_value(v)).cloned()),
                 // a kept flag whose value is optional never takes the next word: it may be a prompt
                 Some(Kind::Optional) if dropped => {
-                    it.next_if(|v| is_value(v, flags));
+                    it.next_if(|v| is_value(v));
                 }
                 Some(Kind::Many) => {
                     while let Some(v) = it.next_if(|v| !v.starts_with('-')) {
