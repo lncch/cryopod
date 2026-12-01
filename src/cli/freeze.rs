@@ -52,6 +52,13 @@ pub(super) fn freeze(args: &[String]) -> i32 {
             }
             "--dry-run" => dry = true,
             "--force" => force = true,
+            // A mistyped flag must stop here: as a pod id it would let the other ids freeze.
+            _ if a.starts_with('-') => {
+                eprintln!(
+                    "cryopod: unknown flag {a} (flags: --idle, --min-idle, --dry-run, --force)"
+                );
+                return 2;
+            }
             _ => ids.push(a.clone()),
         }
     }
@@ -136,6 +143,11 @@ fn ask(id: &str, p: &Pod, req: &Request) -> Option<i64> {
 }
 
 pub(super) fn thaw(args: &[String]) -> i32 {
+    let all = args.len() == 1 && args[0] == "--all";
+    if let Some(a) = args.iter().find(|a| a.starts_with('-')).filter(|_| !all) {
+        eprintln!("cryopod: unknown flag {a} (use `cryopod thaw <id>...` or `cryopod thaw --all`)");
+        return 2;
+    }
     let pods = match state::list() {
         Ok(p) => p,
         Err(e) => {
@@ -187,4 +199,28 @@ pub(super) fn thaw(args: &[String]) -> i32 {
         }
     }
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// A mistyped flag must stop the command, not become a pod id while the real ids freeze.
+    #[test]
+    fn freeze_rejects_unknown_flags() {
+        assert_eq!(freeze(&args(&["--dryrun", "4821"])), 2);
+        assert_eq!(freeze(&args(&["--dry-run=true", "4821"])), 2);
+        assert_eq!(freeze(&args(&["--min-idle=2h", "4821"])), 2);
+        assert_eq!(freeze(&args(&["-f", "4821"])), 2);
+    }
+
+    #[test]
+    fn thaw_rejects_unknown_flags() {
+        assert_eq!(thaw(&args(&["--al"])), 2);
+        assert_eq!(thaw(&args(&["--all", "4821"])), 2);
+    }
 }
