@@ -1,9 +1,11 @@
 //! cryopod wraps AI coding agents in a PTY pod that can freeze idle sessions to free memory.
 
 mod cli;
+mod config;
 mod help;
 mod pod;
 mod procs;
+mod state;
 mod sys;
 #[cfg(test)]
 mod testutil;

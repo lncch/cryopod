@@ -147,3 +147,64 @@ checked against real Go output (a throwaway Go test, removed), and every Go test
 ## Verification (Task 3)
 
 See `.superpowers/sdd/2026-12-01-cryopod-rust-port/task-3-report.md`.
+
+## API mapping (Task 4)
+
+| Go | Rust |
+|---|---|
+| `config.LoadConfig(agent)` | `config::load(agent)`; `config::load_with(agent, getenv)` takes the environment as a parameter |
+| `state.StateDir`, `PodsDir` | `state::state_dir`, `state::pods_dir` (`cli::state_dir` seam removed) |
+| `state.Save/Load/Remove/List` | `state::{save, load, remove, list}`, thin wrappers over `state::Store` (state dir + temp dir) |
+| `state.Serve(id, h) (stop, err)` | `state::serve(id, h) -> io::Result<Server>`; `Server::stop()` or drop |
+| `state.Call(id, req, timeout)` | `state::call(id, &req, timeout)` |
+| `state.Pod/Request/Reply` | same fields and JSON names; Go `time.Time` is `Option<OffsetDateTime>` through `state/gotime.rs` (`None` = Go's zero time) |
+
+New dependencies: `serde` (derive), `serde_json`, `toml` (parse + serde only), `time` (std + parsing,
+for RFC 3339 parsing; formatting is hand-written to match Go). nix gained its `user` feature (`getuid`).
+No async runtime. No new `unsafe`.
+
+## Pod file and socket compatibility (decision 4)
+
+- Fields, names and order are v0.2.1's; unknown fields are ignored; missing ones default; Rust adds none.
+- Times: written as Go's `RFC3339Nano` (fraction trimmed of trailing zeros, left out when zero,
+  `Z` for a zero offset, else `+03:00`). Unset is exactly `0001-01-01T00:00:00Z`; the zero instant in
+  any offset also reads as unset. `null` and a missing key read as unset.
+- Slices, what Go wrote in practice: `args` is `[]` from a running pod (null only from a nil slice),
+  so Rust writes `[]`; `resume` is `null` until the pod froze, so Rust writes `null` when empty and
+  the array otherwise. Both read `null` as empty. Checked byte for byte against the four real Go
+  fixtures (`rust_writes_what_go_wrote`; only `args-null.json` differs, `null` becomes `[]`).
+- Save: unique `<id>.<pid>-<n>.tmp` (mode 0600, `create_new`), `fsync`, rename; the temp file is
+  removed on every failure. Go did not fsync; this is an addition.
+- Socket: same path rules (`pods/<id>.sock`, else `$TMPDIR/cryopod-<uid>/<id>.sock` when over 100
+  bytes; dir not a symlink, owned by the user, tightened to 0700), file 0600, path recorded in the
+  pod file, one JSON line each way, one connection at a time, 64 KB request cap, 10 s read deadline,
+  then a fresh 10 s write deadline. A failed accept pauses 50 ms and goes on.
+- `list`: skips ids <= 0 and non-numeric names, deletes files of dead PIDs (ESRCH; EPERM is alive)
+  even when unparsable, skips a live PID's file that does not parse or whose `id` differs.
+
+## Test mapping (Task 4)
+
+| Go test | Rust test |
+|---|---|
+| `TestConfigLayers`, `TestConfigDefaults`, `TestConfigBadFileFallsBack` | `config::tests::{config_layers, config_defaults, config_bad_file_falls_back}` (+ `config_path_uses_home_without_xdg`, `load_reads_the_process_env`) |
+| `TestSaveLoadList` | `state::tests::save_load_list` (+ `save_records_the_socket_path_and_keeps_a_given_one`) |
+| `TestControlRoundTrip` | `control_round_trip` (+ socket mode 0600) |
+| `TestLongSocketPathFallback` | `long_socket_path_falls_back_to_tmpdir` (+ dir 0700) |
+| `TestSlowHandlerStillReplies` | `slow_handler_still_replies` |
+| `TestConcurrentSave` | `concurrent_save_leaves_no_temp_files` |
+| `TestEnsureDir` | `ensure_dir_tightens_and_rejects_symlinks` |
+| `TestListSkipsBadID` | `list_skips_bad_ids` |
+| `TestListCleansV01Leftovers` | `list_cleans_v01_leftovers` |
+| (new) | `loads_go_written_pods`, `rust_writes_what_go_wrote`, `go_reads_rust_pods` (runs `tests/e2e/cmd/readpod`), `unknown_fields_are_ignored_and_missing_ones_default`, `request_and_reply_json_names`, `state_dir_rules`, `silent_client_is_dropped_after_the_read_deadline`, `bad_and_oversized_requests_get_bad_request`, `accept_loop_survives_transient_errors`, `save_removes_its_temp_file_when_the_rename_fails`, `free_functions_use_the_process_env`, and 5 `gotime::tests` |
+
+## Deliberate differences (Task 4)
+
+- **Read deadline is per read**, not absolute as in Go (`set_read_timeout`): a client that drips
+  bytes can hold the one-at-a-time loop longer than 10 s. Upgrade if pods ever face untrusted peers.
+- **`call` connects on a helper thread** to get a connect timeout (std has none).
+- **`Server::stop` does not wait** for a request in flight, as Go's `stop` did.
+- **Env parsing** of `CRYOPOD_IDLE_MINUTES` uses Rust `f64::from_str`: Go's hex floats (`0x1p-2`) are not accepted.
+- **Ids** that do not fit an `i32` in a file name are skipped (Go's `Atoi` took 64 bits).
+- **Dead-code expectation** on `config.rs` and `state/mod.rs` (callers arrive in Tasks 5-9). Their
+  unit tests call the thin env wrappers once, in `free_functions_use_the_process_env` (sets
+  `CRYOPOD_STATE`) and `load_reads_the_process_env` (sets `XDG_CONFIG_HOME`); all other tests pass explicit paths.

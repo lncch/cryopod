@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::help::{self, Help};
-use crate::{pod, sys};
+use crate::{pod, state, sys};
 
 /// The version from Cargo.toml.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -73,7 +73,7 @@ fn run(args: &[String]) -> i32 {
     if !supported(agent)
         || !io::stdin().is_terminal()
         || !io::stdout().is_terminal()
-        || !interactive(rest, || help::load(&state_dir(), &bin, &[]))
+        || !interactive(rest, || help::load(&state::state_dir(), &bin, &[]))
     {
         let err = sys::exec_as(name, &bin, rest, &[]);
         eprintln!("cryopod: exec {}: {err}", bin.display());
@@ -134,18 +134,6 @@ fn interactive(args: &[String], load: impl FnOnce() -> Help) -> bool {
     !help::positionals(args, &h.flags)
         .first()
         .is_some_and(|word| h.cmds.contains(word))
-}
-
-/// Seam: v0.2.1's `state.StateDir`; Task 4 moves it into the state module.
-fn state_dir() -> PathBuf {
-    if let Some(d) = env::var_os("CRYOPOD_STATE").filter(|d| !d.is_empty()) {
-        return PathBuf::from(d);
-    }
-    if let Some(d) = env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
-        return Path::new(&d).join("cryopod");
-    }
-    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join(".local/state/cryopod")
 }
 
 fn base_name(name: &str) -> &str {
