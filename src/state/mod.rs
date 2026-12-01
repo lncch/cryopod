@@ -147,7 +147,7 @@ impl Store {
     }
 
     /// Writes the pod file atomically: a unique temp file in the pods dir, then a rename. No
-    /// fsync (Go had none): on macOS it is F_FULLFSYNC, milliseconds on the loop thread.
+    /// fsync (Go had none): on macOS it is `F_FULLFSYNC`, milliseconds on the loop thread.
     pub(crate) fn save(&self, p: &Pod) -> io::Result<()> {
         let mut p = p.clone();
         if p.socket.is_empty() {
