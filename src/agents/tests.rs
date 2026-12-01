@@ -17,6 +17,8 @@ use super::opencode::OpenCode;
 use super::*;
 use crate::testutil::{env_lock, write_exe, TempDir};
 
+mod wave1;
+
 const CLAUDE_HELP: &str = "Usage: claude [options] [command] [prompt]
 
 Options:
@@ -1035,7 +1037,7 @@ fn interactive_and_recorded() {
         Some("ses_1")
     );
     assert!(new("nope", Path::new("x"), Path::new("")).is_none());
-    assert_eq!(names().len(), 4);
+    assert_eq!(names().len(), 5);
     assert!(names()
         .into_iter()
         .all(|n| new(n, Path::new("x"), Path::new("")).is_some()));

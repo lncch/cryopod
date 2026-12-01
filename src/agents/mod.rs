@@ -5,6 +5,7 @@
 mod claude;
 mod codex;
 mod gemini;
+mod grok;
 mod opencode;
 #[cfg(test)]
 mod tests;
@@ -156,8 +157,8 @@ pub(crate) trait Agent: Send + Sync {
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String>;
 }
 
-pub(crate) fn names() -> [&'static str; 4] {
-    ["claude", "codex", "gemini", "opencode"]
+pub(crate) fn names() -> [&'static str; 5] {
+    ["claude", "codex", "gemini", "opencode", "grok"]
 }
 
 /// `None` for an unsupported agent name.
@@ -167,6 +168,7 @@ pub(crate) fn new(name: &str, bin: &Path, state_dir: &Path) -> Option<Box<dyn Ag
         "codex" => Box::new(codex::Codex::new(bin, state_dir)),
         "gemini" => Box::new(gemini::Gemini::new(bin, state_dir)),
         "opencode" => Box::new(opencode::OpenCode::new(bin, state_dir)),
+        "grok" => Box::new(grok::Grok::new(bin, state_dir)),
         _ => return None,
     })
 }
@@ -403,7 +405,9 @@ fn has_flag(args: &[String], names: &[&str]) -> bool {
 /// flag has no value (it is last, or the next word is a flag); `None` when it is not given.
 fn flag_value<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
     args.iter().enumerate().find_map(|(i, a)| {
-        let (name, val) = a.split_once('=').map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
+        let (name, val) = a
+            .split_once('=')
+            .map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
         names.contains(&name).then(|| {
             val.unwrap_or_else(|| {
                 args.get(i + 1)
