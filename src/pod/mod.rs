@@ -43,6 +43,8 @@ const TICK: Duration = Duration::from_secs(30);
 const BG_MIN: Duration = Duration::from_secs(15);
 /// Test hook: when set to 1, the pod's loop panics on the first key.
 const TEST_PANIC_ENV: &str = "CRYOPOD_TEST_PANIC";
+/// Test hook: a duration every background check waits before it reads ps and the session.
+const TEST_GATHER_DELAY_ENV: &str = "CRYOPOD_TEST_GATHER_DELAY";
 
 /// Runs `agent` (found on PATH as `name`) with `args` in a pod until it ends or the user quits.
 /// Returns the agent's exit code, 128 + a signal number, or 0 after q on the frozen screen.
@@ -87,6 +89,7 @@ pub(crate) fn run(agent: Box<dyn Agent>, name: &str, args: &[String], cfg: Confi
         term_wait: env_duration("CRYOPOD_TERM_WAIT").unwrap_or(TERM_WAIT),
         tick: env_duration("CRYOPOD_TICK").unwrap_or(TICK),
         test_panic: env::var(TEST_PANIC_ENV).is_ok_and(|v| v == "1"),
+        test_gather_delay: env_duration(TEST_GATHER_DELAY_ENV).unwrap_or_default(),
     };
     let p = Pod {
         id,

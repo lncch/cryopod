@@ -51,6 +51,8 @@ pub(super) enum Event {
     Tick,
     Facts(Facts),
     Control(Request, Sender<Reply>),
+    /// A check or freeze request with the facts gathered for it off the loop.
+    ControlFacts(Request, Sender<Reply>, Facts),
 }
 
 /// What the safety checks read from outside the pod.
@@ -73,6 +75,13 @@ fn gather(agent: &dyn Agent, p: &Pod, generation: u64) -> Facts {
             args: p.args.clone(),
             recorded: agent.recorded_id(&p.args),
             home: (!p.home.is_empty()).then(|| PathBuf::from(&p.home)),
+            rivals: agents::rivals(
+                &state::list().unwrap_or_default(),
+                agent.name(),
+                &p.cwd,
+                p.id,
+            ),
+            unknown_resume: agent.resumes_unnamed(&p.args),
         };
         let info = agent.find(&view);
         (t, info)
@@ -103,6 +112,8 @@ pub(super) struct Settings {
     pub(super) tick: Duration,
     /// Test hook: panic on the first key.
     pub(super) test_panic: bool,
+    /// Test hook: each background check waits this long first (a slow session store).
+    pub(super) test_gather_delay: Duration,
 }
 
 /// All pod state. Only the thread running [`Loop::run`] touches it.
@@ -271,6 +282,11 @@ impl Loop {
                     if self.freeze_pending() {
                         if let Some(p) = self.pending.take() {
                             self.finish_freeze(p.info, p.mb);
+                            // keys typed while it exited are wake keys, as on the frozen screen
+                            let held = mem::take(&mut self.queue);
+                            if !held.is_empty() {
+                                let _ = self.thaw(held);
+                            }
                         }
                         continue;
                     }
@@ -292,9 +308,22 @@ impl Loop {
                     sys::release_free_memory(); // the process table's pages
                 }
                 Event::Control(req, reply) => {
-                    let _ = reply.send(self.control(&req));
-                    sys::release_free_memory(); // a check or freeze read a process table
+                    if matches!(req.op.as_str(), "check" | "freeze") && self.cur.is_some() {
+                        self.gather_in_background(Some((req, reply)));
+                    } else {
+                        let _ = reply.send(self.control(&req));
+                    }
                 }
+                Event::ControlFacts(req, reply, f) => {
+                    let _ = reply.send(self.control_with_facts(&req, &f));
+                    drop(f);
+                    sys::release_free_memory(); // the process table's pages
+                }
+            }
+            // Also after events: held keys or a scroll arriving faster than WAKE_POLL would
+            // otherwise keep the queued keys back as long as they continue.
+            if self.waking {
+                self.deliver_when_ready();
             }
         }
     }
@@ -357,6 +386,14 @@ impl Loop {
     }
 
     fn send(&mut self, b: Vec<u8>) {
+        self.last_key = Some(SystemTime::now());
+        // A freeze's SIGTERM is out and the agent may exit any moment: keys sent to it now
+        // would be lost. Hold them; the exit thaws with them, or they go out once the wait
+        // expires with the agent still running (freeze_pending flushes them, in order).
+        if self.freeze_pending() {
+            self.queue.extend_from_slice(&b);
+            return;
+        }
         self.unsent.feed(&b);
         for line in self.unsent.take_sent() {
             let s = line.trim();
@@ -365,15 +402,16 @@ impl Loop {
                 self.schedule_pending = true;
             }
         }
-        self.last_key = Some(SystemTime::now());
-        // the user is working in the agent: a later exit is theirs, not the freeze's
-        self.pending = None;
+        if self.unsent.take_maybe_schedule() {
+            self.schedule_pending = true; // an edited line that still starts like one
+        }
         if let Some(c) = &self.cur {
             c.send(b);
         }
     }
 
     /// Whether a freeze still waits for the agent; it expires 2 x the wait after the SIGTERM.
+    /// On expiry the agent kept running, so keys held meanwhile go to it.
     fn freeze_pending(&mut self) -> bool {
         if self
             .pending
@@ -381,6 +419,10 @@ impl Loop {
             .is_some_and(|p| p.at.elapsed() >= 2 * self.set.term_wait)
         {
             self.pending = None;
+            let held = mem::take(&mut self.queue);
+            if !held.is_empty() {
+                self.send(held);
+            }
         }
         self.pending.is_some()
     }
@@ -464,6 +506,7 @@ impl Loop {
             unsent: self.unsent.pending(),
             last_key: self.last_key,
             last_output: self.last_output(),
+            started: self.p.started.map(SystemTime::from),
             idle_for: min_idle,
             busy_shells: t.busy_shells(child, self.set.bg_min).len(),
             agent_children: t.agent_children(child, &agents::names()).len(),
@@ -588,10 +631,22 @@ impl Loop {
         }
         self.gathering = true;
         self.last_gather = Some(Instant::now());
+        self.gather_in_background(None);
+    }
+
+    /// Reads ps and the session store on another thread, so keys never wait on them (a Codex
+    /// store lock or `opencode session list` can take seconds). The facts come back as an
+    /// event: for a tick, or for the control request `reply` carries.
+    fn gather_in_background(&self, control: Option<(Request, Sender<Reply>)>) {
         let (agent, p, generation) = (Arc::clone(&self.agent), self.p.clone(), self.generation);
-        let tx = self.sinks.events.clone();
+        let (tx, delay) = (self.sinks.events.clone(), self.set.test_gather_delay);
         thread::spawn(move || {
-            let _ = tx.send(Event::Facts(gather(&*agent, &p, generation)));
+            thread::sleep(delay);
+            let f = gather(&*agent, &p, generation);
+            let _ = tx.send(match control {
+                None => Event::Facts(f),
+                Some((req, reply)) => Event::ControlFacts(req, reply, f),
+            });
         });
     }
 
@@ -609,31 +664,48 @@ impl Loop {
         self.save();
     }
 
+    /// Answers a check or freeze once its facts arrive. Keys typed while they were gathered
+    /// were handled meanwhile, so the checks see them.
+    fn control_with_facts(&mut self, r: &Request, f: &Facts) -> Reply {
+        let fail = |why: String, p: &Pod| Reply {
+            ok: false,
+            error: why,
+            pod: p.clone(),
+        };
+        if self.cur.is_none() {
+            return fail("already frozen".into(), &self.p);
+        }
+        if f.generation != self.generation {
+            return fail("the agent restarted meanwhile; try again".into(), &self.p);
+        }
+        let min_idle = secs(r.min_idle_seconds);
+        let force = if r.force { Force::Yes } else { Force::No };
+        // a manual freeze still waits for the agent to exit; it ends in a frozen screen
+        let why = if r.op == "check" {
+            self.evaluate(f, min_idle, force, r.caller).0
+        } else {
+            self.freeze_with(f, min_idle, force, r.caller)
+        };
+        match why {
+            Some(why) => fail(why, &self.p),
+            None => Reply {
+                ok: true,
+                error: String::new(),
+                pod: self.p.clone(),
+            },
+        }
+    }
+
     fn control(&mut self, r: &Request) -> Reply {
         let fail = |why: String, p: &Pod| Reply {
             ok: false,
             error: why,
             pod: p.clone(),
         };
-        let min_idle = secs(r.min_idle_seconds);
-        let force = if r.force { Force::Yes } else { Force::No };
         match r.op.as_str() {
             "status" => {}
-            "check" | "freeze" => {
-                if self.cur.is_none() {
-                    return fail("already frozen".into(), &self.p);
-                }
-                // a manual freeze may block keys; it ends in a frozen screen anyway
-                let f = gather(&*self.agent, &self.p, self.generation);
-                let why = if r.op == "check" {
-                    self.evaluate(&f, min_idle, force, r.caller).0
-                } else {
-                    self.freeze_with(&f, min_idle, force, r.caller)
-                };
-                if let Some(why) = why {
-                    return fail(why, &self.p);
-                }
-            }
+            // With an agent running these come with facts, in control_with_facts.
+            "check" | "freeze" => return fail("already frozen".into(), &self.p),
             "thaw" => {
                 if self.cur.is_some() {
                     return fail("not frozen".into(), &self.p);

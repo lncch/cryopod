@@ -20,6 +20,8 @@ pub(crate) struct Input {
     pub(crate) unsent: bool,
     pub(crate) last_key: Option<SystemTime>,
     pub(crate) last_output: Option<SystemTime>,
+    /// When the current agent run started (pod start or thaw): opening a chat is use.
+    pub(crate) started: Option<SystemTime>,
     pub(crate) idle_for: Duration,
     pub(crate) busy_shells: usize,
     pub(crate) agent_children: usize,
@@ -39,6 +41,7 @@ impl Default for Input {
             unsent: false,
             last_key: None,
             last_output: None,
+            started: None,
             idle_for: Duration::ZERO,
             busy_shells: 0,
             agent_children: 0,
@@ -51,12 +54,13 @@ impl Default for Input {
 }
 
 /// When the pod was last used. With a known busy flag, output does not count:
-/// a spinner or clock redraw is not use. No time at all gives the epoch.
+/// a spinner or clock redraw is not use. Starting the agent run counts, so a resumed old chat
+/// is not idle since its transcript's last write. No time at all gives the epoch.
 pub(crate) fn idle_ref(input: &Input) -> SystemTime {
     let active = input.info.as_ref().and_then(|i| i.active);
     let known = input.info.as_ref().is_some_and(|i| i.busy_known);
     let output = if known { None } else { input.last_output };
-    [input.last_key, output, active]
+    [input.last_key, output, active, input.started]
         .into_iter()
         .flatten()
         .max()
@@ -314,6 +318,26 @@ mod tests {
             ..Input::default()
         };
         assert_eq!(check(&input).as_deref(), Some("used 0 s ago"));
+    }
+
+    /// Opening an old chat (`claude --resume`, `-c`) is use: idle time counts from the agent
+    /// run's start, not from the transcript's last write hours ago.
+    #[test]
+    fn a_fresh_run_counts_as_use() {
+        let now = SystemTime::now();
+        let input = Input {
+            info: Some(Info {
+                sid: "s".into(),
+                busy_known: true,
+                active: Some(now - 120 * MIN),
+                ..Info::default()
+            }),
+            started: Some(now - MIN),
+            idle_for: 30 * MIN,
+            now,
+            ..Input::default()
+        };
+        assert_eq!(check(&input).as_deref(), Some("used 1 min ago"));
     }
 
     #[test]

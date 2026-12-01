@@ -581,18 +581,34 @@ func TestSlowExitStillFreezes(t *testing.T) {
 	p.waitOut("--resume "+sid, 2*time.Second)
 }
 
-// The user types into an agent that survived the freeze's SIGTERM: its later exit ends the pod
-// normally, with no frozen screen.
-func TestSlowExitAfterTypingEndsPod(t *testing.T) {
+// The user types into an agent that survived the freeze's SIGTERM: the keys wait (sent to the
+// exiting agent they were lost), its exit freezes the pod, and the keys thaw it into the same chat.
+func TestSlowExitAfterTypingThawsWithTheKeys(t *testing.T) {
 	p := startPod(t, "FAKE_TERM_DELAY=1700ms", "CRYOPOD_TERM_WAIT=1s")
+	sid := p.starts()[0]["sid"].(string)
 	if out := p.cli("freeze", p.id(), "--force"); !strings.Contains(out, "did not exit") {
 		t.Fatalf("freeze should report the slow exit: %s", out)
 	}
 	p.write("x")
-	p.waitInput("x")
-	p.waitExit(10 * time.Second)
-	if strings.Contains(p.out.String(), "Press any key to thaw") {
-		t.Fatalf("frozen screen after the user typed; output:\n%q", p.out.String())
+	inSecondRun := func() bool {
+		runs := 0
+		for _, e := range p.log() {
+			if _, ok := e["argv"]; ok {
+				runs++
+			} else if in, ok := e["input"].(string); ok && runs >= 2 && strings.Contains(in, "x") {
+				return true
+			}
+		}
+		return false
+	}
+	if !waitFor(10*time.Second, inSecondRun) {
+		t.Fatalf("the typed key never reached a resumed agent; log: %v", p.log())
+	}
+	if argv := fmt.Sprint(p.starts()[1]["argv"]); !strings.Contains(argv, "--resume "+sid) {
+		t.Fatalf("the thaw did not resume %s: %s", sid, argv)
+	}
+	if !alive(p.cmd.Process.Pid) {
+		t.Fatalf("the pod ended")
 	}
 }
 

@@ -842,3 +842,117 @@ fn start_failure_with_wake_on_focus_turns_focus_reporting_off() {
         "focus-off must follow the start error: {out:?}"
     );
 }
+
+/// Whether the fake log has an input line after the agent's `n`th start.
+fn input_after_start(s: &Scratch, n: usize, needle: &str) -> bool {
+    let log = fs::read_to_string(s.log()).unwrap_or_default();
+    let mut seen = 0;
+    for line in log.lines() {
+        if line.contains(r#""argv":"#) {
+            seen += 1;
+        } else if seen >= n && line.contains(r#""input":"#) && line.contains(needle) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Keys typed while a freeze waits for a slow agent to exit are not lost: the exit freezes the
+/// pod and the held keys thaw it. They used to go to the dying agent, and the pod ended.
+#[test]
+fn keys_typed_while_a_freeze_waits_thaw_with_them() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    // exits 3 s after the SIGTERM: after the 2 s wait, before the freeze lapses at 4 s
+    cmd.env("FAKE_TERM_DELAY", "3s")
+        .env("CRYOPOD_TERM_WAIT", "2s");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pid_of(&child).to_string();
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("did not exit within 2 s"), "freeze: {out}");
+    pty.master
+        .try_clone()
+        .unwrap()
+        .write_all(b"held-keys")
+        .unwrap();
+    wait_starts(&s, 2);
+    let deadline = Instant::now() + WAIT;
+    while !input_after_start(&s, 2, "held-keys") {
+        assert!(
+            Instant::now() < deadline,
+            "the held keys never reached the thawed agent: {:?}",
+            fs::read_to_string(s.log())
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(child.try_wait().unwrap().is_none(), "the pod ended");
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// Keys queued at a thaw go out once the agent is ready even while more keys keep coming (a
+/// held key repeats every ~30 ms). They used to wait until the typing paused for 50 ms.
+#[test]
+fn queued_wake_keys_flow_while_typing_continues() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut child = pty.spawn(s.cmd(&["run", "claude"]));
+    pty.wait_for("READY");
+    let id = pid_of(&child).to_string();
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "freeze: {out}");
+    pty.wait_for("Press any key to thaw");
+    let mut keys = pty.master.try_clone().unwrap();
+    let start = Instant::now();
+    let mut delivered = false;
+    while start.elapsed() < Duration::from_secs(4) {
+        keys.write_all(b"k").unwrap();
+        thread::sleep(Duration::from_millis(20));
+        if input_after_start(&s, 2, "k") {
+            delivered = true;
+            break;
+        }
+    }
+    assert!(
+        delivered,
+        "no queued key reached the agent while typing went on for 4 s"
+    );
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// A `freeze --dry-run` reads ps and the session store off the pod's loop, so keys typed
+/// meanwhile reach the agent at once. They used to wait for the whole check.
+#[test]
+fn a_slow_check_does_not_block_typing() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    cmd.env("FAKE_ECHO", "1")
+        .env("CRYOPOD_TEST_GATHER_DELAY", "2s");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pid_of(&child).to_string();
+    thread::scope(|scope| {
+        let check = scope.spawn(|| cli(&s, &["freeze", &id, "--dry-run"]));
+        thread::sleep(Duration::from_millis(300));
+        let typed = Instant::now();
+        pty.master
+            .try_clone()
+            .unwrap()
+            .write_all(b"zq-echo")
+            .unwrap();
+        pty.wait_for("zq-echo");
+        assert!(
+            typed.elapsed() < Duration::from_secs(1),
+            "the echo took {:?} while a check ran",
+            typed.elapsed()
+        );
+        let out = check.join().unwrap();
+        assert!(out.contains(&id), "check: {out}");
+    });
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
