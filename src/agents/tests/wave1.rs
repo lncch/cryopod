@@ -9,6 +9,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::super::grok::Grok;
+use super::super::kimi::Kimi;
 use super::super::opencode::OpenCode;
 use super::super::qwen::Qwen;
 use super::super::{Agent, FindError, Info, PodView};
@@ -487,5 +488,189 @@ fn qwen_resume_argv() {
     assert_eq!(
         q.resume_argv("qwen", &strings(&["-r", UUID, "-m", "x"]), &empty),
         ["qwen", "-m", "x"]
+    );
+}
+
+// ---- kimi ----
+
+const KIMI_HELP: &str = "Usage: kimi [options] [command]
+
+The Starting Point for Next-Gen Agents
+
+Options:
+  -V, --version            output the version number
+  -S, --session [id]       Resume a session. With ID: resume that session.
+  -c, --continue           Continue the previous session for the working directory.
+  -y, --yolo               Start in Ask When Needed mode
+  -m, --model <model>      LLM model alias to use for this invocation.
+  -p, --prompt <prompt>    Run one prompt non-interactively and print the response.
+  --agent <name>           Agent profile to start the new session with.
+  --agent-file <path>      Load an agent definition from a Markdown file.
+  --environment <id>       Environment to bind the new session to.
+  -h, --help               Show help.
+
+Commands:
+  export [options] <id>    Export a session
+  session                  Manage sessions
+  web [options]            Run the local Kimi server and open the web UI.
+";
+
+fn kimi() -> Kimi {
+    let mut k = Kimi::new(Path::new(""), Path::new(""));
+    k.0.set_help(KIMI_HELP, "kimi");
+    k
+}
+
+/// A `state.json` under the folder Kimi names for `cwd` (`wd_<slug>_<hash>`; the hash is fake).
+fn kimi_session(home: &TempDir, wd: &str, sid: &str, cwd: &str, created: i64, archived: bool) {
+    write(
+        home.path().join(format!("sessions/{wd}_0123456789ab/{sid}/state.json")),
+        &json!({"id": sid, "version": 2, "cwd": cwd, "title": format!("title {sid}"), "createdAt": created, "updatedAt": created + 100, "archived": archived}).to_string(),
+    );
+}
+
+fn kimi_lock(home: &TempDir, sid: &str, pid: i32, started: i64) {
+    write(
+        home.path().join(format!("locks/sessions/{sid}.lock")),
+        &json!({"version": 1, "token": format!("{pid}:x"), "pid": pid, "hostname": "h", "startedAt": started, "clientIdentity": "kimi_code_cli"}).to_string(),
+    );
+}
+
+#[test]
+fn kimi_args() {
+    let k = kimi();
+    for args in [&[][..], &["-m", "k2"], &["-S", "session_1"], &["-c"]] {
+        assert!(k.interactive(&strings(args)), "{args:?}");
+    }
+    for args in [
+        &["-p", "hi"][..],
+        &["--prompt=hi"],
+        &["web"],
+        &["export", "session_1"],
+        &["-V"],
+    ] {
+        assert!(!k.interactive(&strings(args)), "{args:?}");
+    }
+    for (args, want) in [
+        (&["-S", "session_1"][..], Some("session_1")),
+        (&["--session=session_1"], Some("session_1")),
+        (&["-r", "session_1"], Some("session_1")),
+        (&["-S"], None),
+        (&["-S", "-m", "x"], None),
+    ] {
+        assert_eq!(k.recorded_id(&strings(args)).as_deref(), want, "{args:?}");
+    }
+    for (args, want) in [
+        (&["-S"][..], true),
+        (&["--resume"], true),
+        (&["-c"], true),
+        (&["-C"], true),
+        (&["-S", "session_1"], false),
+        (&[], false),
+    ] {
+        assert_eq!(k.resumes_unnamed(&strings(args)), want, "{args:?}");
+    }
+}
+
+#[test]
+fn kimi_lock_held_by_the_pod_is_exact_and_busy() {
+    let home = TempDir::new();
+    let ms = super::now_ms();
+    kimi_session(&home, "wd_w", "session_old", "/w", ms - 999_999, false);
+    kimi_session(&home, "wd_w", "session_new", "/w", ms + 500, false);
+    kimi_lock(&home, "session_old", 4242, ms + 800);
+    // the lock beats the folder rule: the pod resumed session_old and is working in it
+    let got = kimi().find(&pod_of(&home, 4242)).unwrap().unwrap();
+    assert_eq!(
+        (got.sid.as_str(), got.title.as_str()),
+        ("session_old", "title session_old")
+    );
+    assert!(
+        got.busy_known && got.busy && got.active.is_some(),
+        "{got:?}"
+    );
+    // a lock taken before this pod started is a recycled pid's: back to the folder rule
+    kimi_lock(&home, "session_old", 4242, ms - 60_000);
+    let got = kimi().find(&pod_of(&home, 4242)).unwrap().unwrap();
+    assert_eq!(got.sid, "session_new");
+    // this pod's process holding two sessions: refuse
+    kimi_lock(&home, "session_old", 4242, ms + 800);
+    kimi_lock(&home, "session_new", 4242, ms + 800);
+    assert!(ambiguous(&kimi().find(&pod_of(&home, 4242))));
+}
+
+#[test]
+fn kimi_picks_the_session_born_after_start() {
+    let home = TempDir::new();
+    let ms = super::now_ms();
+    kimi_session(&home, "wd_w", "session_old", "/w", ms - 999_999, false);
+    kimi_session(&home, "wd_w", "session_gone", "/w", ms + 300, true);
+    kimi_session(&home, "wd_x", "session_x", "/x", ms + 400, false);
+    kimi_session(&home, "wd_w", "session_new", "/w", ms + 500, false);
+    let got = kimi().find(&pod_of(&home, 4242)).unwrap().unwrap();
+    assert_eq!(got.sid, "session_new");
+    assert!(got.busy_known && !got.busy, "no lock held: idle {got:?}");
+    // a lock on it held by another process: busy state unknown
+    kimi_lock(&home, "session_new", 99, ms + 800);
+    let got = kimi().find(&pod_of(&home, 4242)).unwrap().unwrap();
+    assert!(got.sid == "session_new" && !got.busy_known, "{got:?}");
+    // resumed by position, or a recorded id that is not the fresh one: refuse
+    let mut p = pod_of(&home, 4242);
+    p.unknown_resume = true;
+    assert!(ambiguous(&kimi().find(&p)));
+    let mut p = pod_of(&home, 4242);
+    p.recorded = Some("session_old".into());
+    assert!(ambiguous(&kimi().find(&p)));
+    kimi_session(&home, "wd_w", "session_two", "/w", ms + 600, false);
+    assert!(ambiguous(&kimi().find(&pod_of(&home, 4242))));
+}
+
+#[test]
+fn kimi_reads_the_folder_kimi_names_for_the_cwd() {
+    let home = TempDir::new();
+    let ms = super::now_ms();
+    // Kimi's slug: the folder's base name, lower case, runs of other characters as one `-`
+    kimi_session(
+        &home,
+        "wd_my---proj",
+        "session_a",
+        "/a/My -$Proj!",
+        ms + 500,
+        false,
+    );
+    let p = PodView {
+        cwd: "/a/My -$Proj!".into(),
+        ..pod_of(&home, 4242)
+    };
+    assert_eq!(kimi().find(&p).unwrap().unwrap().sid, "session_a");
+    assert!(
+        kimi()
+            .find(&pod_of(&TempDir::new(), 4242))
+            .unwrap()
+            .is_none(),
+        "no store"
+    );
+}
+
+#[test]
+fn kimi_resume_argv() {
+    let k = kimi();
+    let args = strings(&[
+        "-m",
+        "k2",
+        "--agent",
+        "coder",
+        "-S",
+        "session_old",
+        "--yolo",
+    ]);
+    assert_eq!(
+        k.resume_argv("kimi", &args, &info("SID")),
+        ["kimi", "-m", "k2", "--yolo", "-S", "SID"]
+    );
+    let args = strings(&["-c", "--environment", "e1", "-m", "x", "-C"]);
+    assert_eq!(
+        k.resume_argv("kimi", &args, &info("SID")),
+        ["kimi", "-m", "x", "-S", "SID"]
     );
 }

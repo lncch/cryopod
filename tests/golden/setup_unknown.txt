@@ -6,4 +6,5 @@ alias opencode='cryopod run opencode'
 alias grok='cryopod run grok'
 alias kilo='cryopod run kilo'
 alias qwen='cryopod run qwen'
+alias kimi='cryopod run kimi'
 Or, in a POSIX shell: eval "$(cryopod alias)"

@@ -6,6 +6,7 @@ mod claude;
 mod codex;
 mod gemini;
 mod grok;
+mod kimi;
 mod opencode;
 mod qwen;
 #[cfg(test)]
@@ -158,9 +159,9 @@ pub(crate) trait Agent: Send + Sync {
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String>;
 }
 
-pub(crate) fn names() -> [&'static str; 7] {
+pub(crate) fn names() -> [&'static str; 8] {
     [
-        "claude", "codex", "gemini", "opencode", "grok", "kilo", "qwen",
+        "claude", "codex", "gemini", "opencode", "grok", "kilo", "qwen", "kimi",
     ]
 }
 
@@ -174,6 +175,7 @@ pub(crate) fn new(name: &str, bin: &Path, state_dir: &Path) -> Option<Box<dyn Ag
         "grok" => Box::new(grok::Grok::new(bin, state_dir)),
         "kilo" => Box::new(opencode::OpenCode::kilo(bin, state_dir)),
         "qwen" => Box::new(qwen::Qwen::new(bin, state_dir)),
+        "kimi" => Box::new(kimi::Kimi::new(bin, state_dir)),
         _ => return None,
     })
 }
