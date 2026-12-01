@@ -1,6 +1,6 @@
 # Porting notes: cryopod Go v0.2.1 to Rust v0.3.0
 
-Each port task adds its part here. Spec: `docs/superpowers/specs/2026-12-01-cryopod-rust-port-design.md`.
+Each port task adds its part here. The design spec and plan are in git history (`git show v0.3.0:docs/superpowers/specs/2026-12-01-cryopod-rust-port-design.md`).
 
 ## Footprint (bench/footprint.sh)
 
