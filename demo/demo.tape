@@ -1,5 +1,5 @@
-# Records the demo with the fake agent from internal/e2e/testdata/fakeagent, so no real Claude runs.
-# Build:  go build -o $DEMO_BIN/cryopod . && go build -o $DEMO_BIN/claude ./internal/e2e/testdata/fakeagent
+# Records the demo with the fake agent from tests/e2e/testdata/fakeagent, so no real Claude runs.
+# Build:  cargo build --release && cp target/release/cryopod $DEMO_BIN/ && (cd tests/e2e && go build -o $DEMO_BIN/claude ./testdata/fakeagent)
 # Record: DEMO_BIN=<dir> vhs demo/demo.tape   (run from the repo root)
 Output demo/demo.gif
 Set Shell "bash"

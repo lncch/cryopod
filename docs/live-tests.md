@@ -199,14 +199,61 @@ the separate Ghostty process exited with its pod; the owner's Ghostty (pid 4789)
 
 ### Not tested / limits
 
-- Every check ran once, on macOS only.
-- iTerm2, VS Code terminal, kitty, WezTerm and Linux were not run.
+- Every live check ran once, on macOS only.
+- iTerm2, VS Code terminal, kitty and WezTerm were not run. Linux ran the test suites only (below).
 - Key thaw was tested only in tmux. Terminal.app and Ghostty were tested by command thaw only.
 - Auto-freeze and the unsent-text refusal were tested only in tmux.
 - herdr was checked for detection only: no freeze or thaw under herdr.
 - Mixed-version runs used the fake agent, not real Claude.
 - In Ghostty nothing was typed, so the unsent check there only shows that the APC reply no longer blocks a freeze.
 - `wake_on_focus` was not retested in v0.3.0.
+
+### Linux (Debian 12 container, OrbStack on the owner's Mac, 2026-12-01)
+
+Test suites only; no real agent and no terminal app ran on Linux. Image: `rust:1.99-bookworm`
+plus Go 1.24, `lsof`, `python3`; tests run as a normal user, with `docker run --init` (see the
+zombie note below).
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (gnu and aarch64 musl) | PASS |
+| `cargo test`, arm64 gnu | 204 tests; ETXTBSY fix below; 2 of the last 20 runs hit the two timing races listed below |
+| e2e, arm64 gnu build | PASS, 2 of 2 |
+| e2e, static arm64 musl build (`cargo zigbuild`, as released) | PASS, 40 of 40 (mean 44 s per run) |
+| e2e, static amd64 musl build, under x86 emulation | 1 of 2 failed before the lag-test fix below; TestTypingLag alone then 6 of 6 |
+| CI's new musl steps (musl-tools, plain `cargo build --target ...-musl`), then e2e | PASS |
+
+Fixed by these runs:
+
+- **The e2e harness did not compile on Linux.** `tests/e2e/procsutil.go` called
+  `unix.SysctlRaw` (macOS only) behind a runtime check; it is split into
+  `procsutil_darwin.go` and `procsutil_linux.go`, as v0.2.1's `internal/procs` was.
+- **TestTypingLag "no READY" (test race, also in v0.2.1).** The reader signalled each byte before
+  storing it, so the READY wait could miss the last byte and wait out its 10 s. Proven with a
+  50 ms delay between signal and store: 3 of 3 failed with "no READY" at 10.00 s; with the
+  store first and the same delay, 3 of 3 passed. Deadline and checks unchanged.
+- **ETXTBSY ("Text file busy") in unit tests.** Tests wrote a fake agent script and ran it; a
+  child forked by another test thread at that moment held it open for writing. Traced with
+  `strace -e trace=execve`: each failing run had exactly one exec failing with ETXTBSY.
+  Before: 4 of 10 runs failed. Test executables are now made by a `cp` child process
+  (`testutil::copy_exe`, `write_exe`); after: 0 ETXTBSY execs in 20 traced runs.
+- **`--help` without a terminal.** `help_runs_in_its_own_session` (new) failed on the old
+  process-group version and passes with `setsid`.
+
+Still open (test races, not product bugs; changing them needs the owner's OK, as each one
+changes how a timing check works):
+
+- `tests/pod.rs:504` "no pod file": the test checks for the pod file as soon as the agent prints
+  READY, but the pod saves the file just after it starts the agent (Go did too).
+- `state::tests::dripping_client_is_cut_off_at_the_read_deadline`: "cut off after 991 ms, want
+  about 1 s". The server's 1 s starts at accept; the test starts its clock later, after
+  `connect` and `try_clone`.
+- `help_timeout_kills_the_grandchild_holding_stdout` failed once under `strace` (its script had
+  not written its pidfile within the 500 ms timeout); not seen without `strace`.
+
+Zombie note: in a container whose process 1 does not reap orphans (for example `su` as
+process 1), killed test processes stay zombies, `kill(pid, 0)` still succeeds on them, and 13
+leak-guard tests fail. `docker run --init` (or any real init, as on CI) avoids it.
 
 ### Evidence files
 

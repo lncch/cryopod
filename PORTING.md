@@ -134,10 +134,14 @@ and written by a 60-line reader/writer.
   rebuilt by running the agent again.
 - **Relative `bin` path.** The key uses `canonicalize` (absolute); Go's `EvalSymlinks` keeps a
   relative path relative. `look_path` returns absolute paths in the normal case, so the keys match.
-- **Help timeout.** Same 30 s and 1 s output grace as Go. The `--help` child runs in its own
-  process group; on the timeout, or when the grace runs out with the pipe still open, the whole
-  group is killed (Go killed only the child), so a grandchild holding the pipe dies and the
-  reader thread ends (polish round). Being its own group, it does not get the terminal's Ctrl-C.
+- **Help timeout.** Same 30 s and 1 s output grace as Go. The `--help` child runs in a new
+  session (`sys::new_session`, `setsid`), so it leads its own process group and has no
+  controlling terminal. On the timeout, or when the grace runs out with the pipe still open, the
+  whole group is killed (Go killed only the child), so a grandchild holding the pipe dies and the
+  reader thread ends. It does not get the terminal's Ctrl-C. A plain process group (the first
+  polish-round version) sat in the background on the user's terminal, so any `/dev/tty` access
+  stopped it (SIGTTIN/SIGTTOU) until the 30 s timeout, and a timed-out result is not cached;
+  without a terminal, opening `/dev/tty` fails at once (`help_runs_in_its_own_session`).
 - **`Descendants` cycle guard added** (a bug fix). Go v0.2.1 looped forever on a cycle, such as
   pid 0 with ppid 0 on macOS; the Rust walk skips pids it has seen (`descendants_survive_cycles`).
 - **Dead-code expectation.** `help.rs` and `procs/mod.rs` carry a module-level
@@ -451,8 +455,9 @@ footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080
 - Release (`.goreleaser.yaml`): goreleaser's Rust builder. macOS targets use `cargo` on the macOS
   host; linux targets use `cargo-zigbuild` (zig compiles the bundled SQLite). Archive names,
   checksums and the brew formula are unchanged. The version comes from `Cargo.toml` (0.3.0).
-- Linux release binaries are static musl builds (see "Final review fixes"). They were not run on
-  Linux; only the Linux CI job (native gnu build) will run the code on Linux.
+- Linux release binaries are static musl builds (see "Final review fixes"). CI builds the
+  x86_64 musl binary too and runs the e2e suite against it. Both were run in a Linux container
+  (see `docs/live-tests.md`, "Linux").
 - A snapshot archive is named after the last git tag (`0.2.1-SNAPSHOT-...`) while the binary prints
   `cryopod 0.3.0`. A real `v0.3.0` tag makes both say 0.3.0.
 - Tagging, pushing and publishing wait for the owner.
@@ -477,8 +482,9 @@ footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080
   static Go binaries; the gnu builds needed glibc 2.30 or newer. `sys::release_free_memory`
   calls `malloc_trim` only on glibc, so on musl it is a no-op. `sys::utc_offset` passes
   the `i64` straight to `localtime_r` without naming `time_t` (deprecated on musl): `time_t` is
-  `i64` on every release target, and a 32-bit target would fail to compile, not misbehave. The CI test job still builds
-  natively (gnu) on ubuntu. Releasing needs `rustup target add x86_64-unknown-linux-musl
+  `i64` on every release target, and a 32-bit target would fail to compile, not misbehave. The CI test job builds
+  natively (gnu) on ubuntu, then builds the x86_64 musl binary (musl-tools) and runs the e2e
+  suite against it. Releasing needs `rustup target add x86_64-unknown-linux-musl
   aarch64-unknown-linux-musl` on the release Mac.
 - **Idle time uses the wall clock.** Key and output times are `SystemTime`; Go's `time.Since`
   used the monotonic reading. After a laptop sleep (or a clock change) the Rust idle time counts
