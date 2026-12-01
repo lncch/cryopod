@@ -6,8 +6,7 @@ use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::help::{self, Help};
-use crate::{pod, state, sys};
+use crate::{agents, pod, state, sys};
 
 /// The version from Cargo.toml.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -70,11 +69,11 @@ fn run(args: &[String]) -> i32 {
         return 127;
     };
     let agent = base_name(name);
-    if !supported(agent)
-        || !io::stdin().is_terminal()
-        || !io::stdout().is_terminal()
-        || !interactive(rest, || help::load(&state::state_dir(), &bin, &[]))
-    {
+    let adapter = agents::new(agent, &bin, &state::state_dir());
+    let pod_it = adapter.is_some_and(|a| {
+        io::stdin().is_terminal() && io::stdout().is_terminal() && a.interactive(rest)
+    });
+    if !pod_it {
         let err = sys::exec_as(name, &bin, rest, &[]);
         eprintln!("cryopod: exec {}: {err}", bin.display());
         return 126;
@@ -104,36 +103,11 @@ fn pod_main(args: &[String]) -> i32 {
         eprintln!("cryopod: {name}: command not found");
         return 127;
     };
-    if !supported(base_name(&name)) {
+    if agents::new(base_name(&name), &bin, &state::state_dir()).is_none() {
         eprintln!("cryopod: {name}: not a supported agent");
         return 2;
     }
     pod::run(&name, &bin, args)
-}
-
-/// Seam: the agents this build can run in a pod. v0.2.1 asks `agents.New`; the adapters for
-/// claude, codex, gemini and opencode replace this in Task 5.
-fn supported(agent: &str) -> bool {
-    agent == "claude"
-}
-
-/// Seam: whether `args` start an interactive session (v0.2.1 `agents.base.Interactive`). A
-/// one-shot flag (the ones every adapter shares plus claude's `-p`/`--print`, also in their
-/// `--flag=value` form) does not; neither does a subcommand named in the agent's `--help`
-/// (`claude mcp list`). `load` reads that help, only when the flags did not decide. The flag
-/// list and the per-agent subcommand exceptions move into the adapters in Task 5.
-fn interactive(args: &[String], load: impl FnOnce() -> Help) -> bool {
-    const ONE_SHOT: [&str; 7] = ["-h", "--help", "-v", "--version", "-V", "-p", "--print"];
-    if args
-        .iter()
-        .any(|a| ONE_SHOT.contains(&a.split_once('=').map_or(a.as_str(), |(flag, _)| flag)))
-    {
-        return false;
-    }
-    let h = load();
-    !help::positionals(args, &h.flags)
-        .first()
-        .is_some_and(|word| h.cmds.contains(word))
 }
 
 fn base_name(name: &str) -> &str {
@@ -163,52 +137,6 @@ fn is_executable(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn strings(args: &[&str]) -> Vec<String> {
-        args.iter().map(|&a| a.to_owned()).collect()
-    }
-
-    #[test]
-    fn interactive_rejects_one_shot_flags() {
-        for args in [
-            &["-p", "hi"][..],
-            &["--print=json"],
-            &["--model", "x", "-v"],
-            &["--version"],
-            &["-V"],
-            &["-h"],
-            &["--help"],
-        ] {
-            assert!(
-                !interactive(&strings(args), || unreachable!("flags decide")),
-                "{args:?}"
-            );
-        }
-        for args in [
-            &[][..],
-            &["--model", "x", "hi"],
-            &["--prompt", "x"],
-            &["-c"],
-        ] {
-            assert!(interactive(&strings(args), Help::default), "{args:?}");
-        }
-    }
-
-    #[test]
-    fn interactive_passes_subcommands_through() {
-        let h = help::parse(
-            "Commands:\n  mcp  Manage servers\n\nOptions:\n  --model <m>  Model\n",
-            "claude",
-        );
-        let load = || h.clone();
-        assert!(!interactive(&strings(&["mcp", "list"]), load));
-        assert!(!interactive(&strings(&["--model", "x", "mcp"]), load));
-        assert!(
-            interactive(&strings(&["--model", "mcp"]), load),
-            "a flag value is not a subcommand"
-        );
-        assert!(interactive(&strings(&["fix mcp"]), load));
-    }
 
     #[test]
     fn base_name_strips_dirs() {

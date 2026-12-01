@@ -1,8 +1,5 @@
 //! Reads an agent's `--help` text to learn which flags take values.
 
-// Task 5 (adapters) and Tasks 6-9 (list, freeze, adopt) are the callers; drop this then.
-#![cfg_attr(not(test), expect(dead_code, reason = "callers arrive in later tasks"))]
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;

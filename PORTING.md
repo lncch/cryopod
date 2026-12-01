@@ -208,3 +208,46 @@ No async runtime. No new `unsafe`.
 - **Dead-code expectation** on `config.rs` and `state/mod.rs` (callers arrive in Tasks 5-9). Their
   unit tests call the thin env wrappers once, in `free_functions_use_the_process_env` (sets
   `CRYOPOD_STATE`) and `load_reads_the_process_env` (sets `XDG_CONFIG_HOME`); all other tests pass explicit paths.
+
+## Dependency (Task 5)
+
+- `rusqlite` 0.43 with `bundled` (codex store; Go used the pure-Go `modernc.org/sqlite`). The
+  store opens with `SQLITE_OPEN_READ_ONLY` on a plain path (no URI flag), so a folder named with
+  `?`, `#` or `%` works (`codex_opens_a_folder_named_with_uri_characters`). `time` also gains
+  the `formatting` feature as a dev-dependency (tests write RFC 3339 start times).
+- Release binary (`cargo build --release`, `ls -l target/release/cryopod`): **412.7 KB before**
+  (Task 4 code, no adapters, no sqlite) -> **1.4 MB after** (adapters + bundled SQLite).
+  The adapters themselves are small; nearly all of the growth is SQLite.
+- The linux type-check (`--target x86_64-unknown-linux-gnu`) cannot compile bundled SQLite on a
+  Mac (no linux C compiler). It runs with a fake `CC`/`AR` that write empty objects; clippy only
+  needs the crate's metadata, not its C code.
+
+## Test mapping (Task 5)
+
+| Go test (`internal/agents/agents_test.go`) | Rust test (`agents::tests`) |
+|---|---|
+| `TestClaudeReadsItsPidFile`, `TestClaudeIdleAndEmptyTranscript`, `TestClaudeRemoteControlPins`, `TestClaudeFindsChildInTree`, `TestClaudeMissingStatusIsUnknown`, `TestClaudePidFilesDoNotLeak` | `claude_reads_its_pid_file`, `claude_idle_and_empty_transcript`, `claude_remote_control_pins`, `claude_finds_child_in_tree`, `claude_missing_status_is_unknown`, `claude_pid_files_do_not_leak` |
+| `TestCodexPicksSessionBornAfterStart`, `TestCodexRefusesToGuess`, `TestCodexFallsBackToRecordedID` | `codex_picks_session_born_after_start`, `codex_refuses_to_guess`, `codex_falls_back_to_recorded_id` |
+| `TestGeminiReadsChatFilesForThisFolder`, `TestGeminiIgnoresOldSessionAndFallsBackToRecorded`, `TestGeminiAmbiguousAndMissingHome` | `gemini_reads_chat_files_for_this_folder`, `gemini_ignores_old_session_and_falls_back_to_recorded`, `gemini_ambiguous_and_missing_home` |
+| `TestOpenCodeUsesSessionList`, `TestOpenCodeFiltersFolderAndAge`, `TestOpenCodeIgnoresOldSessionInSameFolder`, `TestOpenCodeAmbiguousAndMissingBinary` | `opencode_uses_session_list`, `opencode_filters_folder_and_age`, `opencode_ignores_old_session_in_same_folder`, `opencode_ambiguous_and_missing_binary` |
+| `TestResumeArgv` (5 cases), `TestInteractiveAndRecorded` | `resume_argv`, `interactive_and_recorded` |
+| `TestRecordedPodRefusesAnotherFreshSession`, `TestPickRecordedThatIsFresh` | `recorded_pod_refuses_another_fresh_session`, `pick_recorded_that_is_fresh` |
+| (cli seam tests, Task 3) | `interactive_rejects_one_shot_flags` (moved from `cli::tests`) |
+| (new) | `claude_no_pid_file_or_no_session_id_is_none`, `claude_without_a_transcript_uses_updated_at`, `codex_missing_store_is_none`, `codex_store_without_threads_is_a_store_error`, `codex_takes_the_highest_numbered_store`, `codex_seconds_fallback_and_archived_rows`, `codex_title_is_cut_to_60_characters`, `codex_opens_a_folder_named_with_uri_characters`, `gemini_skips_subagent_chats_bad_times_and_reads_whole_json_files`, `opencode_project_argument_names_the_folder_and_the_env_overrides_the_binary`, `opencode_output_times_out_and_kills`, `codex_resume_drops_flags_resume_does_not_take`, `home_uses_the_env_then_home`, `clean_path_is_lexical`, `recorded_id_of_empty_value_is_none` |
+
+## Deliberate differences (Task 5)
+
+- **Types**: `PodView.recorded` and `home` are `Option` (Go: empty string); `Info.active` is
+  `Option<SystemTime>` (Go: zero time). `recorded_id()` returns `Option<String>`.
+- **Codex home that cannot be listed** (any error but not-found) is `FindError::Io`; Go ignored it
+  and said "none". A missing home is still `Ok(None)`. Both end as "cannot freeze".
+- **Claude transcripts** are found by `stat <home>/projects/<dir>/<sid>.jsonl` for each dir, not by
+  glob: a session id with glob characters matches only itself.
+- **Gemini chat files** use Go's glob rule `session-*.json*` written out by hand.
+- **Codex column types**: a REAL column is truncated to an integer (saturating), as `int64(f)` did.
+- **opencode timeout**: the 30 s limit kills the child, but a grandchild that keeps stdout open is
+  not waited for (Go's `Output` would wait). The reader thread then ends when that pipe closes.
+- **`Agent` has a `base()` accessor** with default methods (`name`, `home`, `interactive`) instead
+  of one embedded struct; the four adapters share `Base`.
+- **`cli::run`** checks the terminal before it calls `interactive` (which may run `--help`), as
+  v0.2.1 did; an unsupported name still passes through unchanged.

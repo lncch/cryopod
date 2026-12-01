@@ -1,0 +1,1087 @@
+//! Ported case for case from Go's `agents_test.go`, plus the cases Rust adds.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
+
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use super::claude::Claude;
+use super::codex::Codex;
+use super::gemini::Gemini;
+use super::opencode::OpenCode;
+use super::*;
+use crate::testutil::{env_lock, TempDir};
+
+const CLAUDE_HELP: &str = "Usage: claude [options] [command] [prompt]
+
+Options:
+  -c, --continue                        Continue the most recent conversation
+  -p, --print                           Print response and exit
+  -r, --resume [value]                  Resume a conversation by session ID or
+                                        --resume <id> to pick the session)
+  --model <model>                       Model for the current session
+  --allowedTools, --allowed-tools <tools...>  Tools to allow
+
+Commands:
+  mcp                                   Configure and manage MCP servers
+  plugin|plugins                        Manage plugins
+";
+
+const CODEX_HELP: &str = "Usage: codex [OPTIONS] [PROMPT]
+
+Commands:
+  exec        Run Codex non-interactively [aliases: e]
+  resume      Resume a previous interactive session
+
+Options:
+  -c, --config <key=value>
+          Override a configuration value
+  -m, --model <MODEL>
+          Model the agent should use
+";
+
+const GEMINI_HELP: &str = "Usage: gemini [options] [command]
+
+Commands:
+  gemini mcp    Manage MCP servers
+
+Options:
+  -m, --model <string>               Model
+  -i, --prompt-interactive <string>  Execute the provided prompt and continue in interactive mode
+  -r, --resume <string>              Resume a previous session
+  -p, --prompt <string>              Prompt
+";
+
+const YARGS_HELP: &str = "opencode [project]
+
+Commands:
+  opencode run [message..]     run opencode with a message
+  opencode [project]           start opencode tui                    [default]
+
+Options:
+  -m, --model         model to use                                    [string]
+  -c, --continue      continue the last session                      [boolean]
+  -s, --session       session id to continue                          [string]
+      --prompt        prompt to use                                   [string]
+";
+
+fn now() -> SystemTime {
+    static NOW: OnceLock<SystemTime> = OnceLock::new();
+    *NOW.get_or_init(SystemTime::now)
+}
+
+fn now_ms() -> i64 {
+    unix_ms(now())
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|&a| a.to_owned()).collect()
+}
+
+fn write(path: impl AsRef<Path>, body: &str) {
+    let path = path.as_ref();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+fn pod(home: Option<&Path>) -> PodView {
+    PodView {
+        child: 0,
+        child_tree: Vec::new(),
+        cwd: "/w".to_owned(),
+        started: now(),
+        args: Vec::new(),
+        recorded: None,
+        home: home.map(Path::to_path_buf),
+    }
+}
+
+fn claude() -> Claude {
+    Claude::new(Path::new("claude"), Path::new(""))
+}
+
+fn find(a: &dyn Agent, pod: &PodView) -> Option<Info> {
+    a.find(pod).unwrap()
+}
+
+// ---- claude ----
+
+#[test]
+fn claude_reads_its_pid_file() {
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/4242.json"),
+        &json!({"pid": 4242, "sessionId": "s-1", "name": "chat", "status": "busy"}).to_string(),
+    );
+    write(home.path().join("projects/x/s-1.jsonl"), "");
+    let p = PodView {
+        child: 4242,
+        ..pod(Some(home.path()))
+    };
+    let info = find(&claude(), &p).unwrap();
+    assert_eq!((info.sid.as_str(), info.title.as_str()), ("s-1", "chat"));
+    assert!(info.busy_known && info.busy && !info.empty, "{info:?}");
+    assert!(info.active.is_some());
+}
+
+#[test]
+fn claude_idle_and_empty_transcript() {
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/7.json"),
+        &json!({"pid": 7, "sessionId": "s-2", "status": "idle"}).to_string(),
+    );
+    let info = find(
+        &claude(),
+        &PodView {
+            child: 7,
+            ..pod(Some(home.path()))
+        },
+    )
+    .unwrap();
+    assert!(info.empty && !info.busy && info.busy_known, "{info:?}");
+}
+
+#[test]
+fn claude_remote_control_pins() {
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/5.json"),
+        &json!({"pid": 5, "sessionId": "s-4", "status": "idle", "bridgeSessionId": "session_01X"})
+            .to_string(),
+    );
+    write(
+        home.path().join("sessions/6.json"),
+        &json!({"pid": 6, "sessionId": "s-5", "status": "idle"}).to_string(),
+    );
+    let c = claude();
+    let on = find(
+        &c,
+        &PodView {
+            child: 5,
+            ..pod(Some(home.path()))
+        },
+    )
+    .unwrap();
+    let off = find(
+        &c,
+        &PodView {
+            child: 6,
+            ..pod(Some(home.path()))
+        },
+    )
+    .unwrap();
+    assert!(
+        on.pinned && !on.pinned_why.is_empty() && !off.pinned,
+        "{on:?} {off:?}"
+    );
+    assert!(on
+        .pinned_why
+        .starts_with("Remote Control is on (a phone or browser may be attached);"));
+}
+
+#[test]
+fn claude_finds_child_in_tree() {
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/9.json"),
+        &json!({"pid": 9, "sessionId": "s-3"}).to_string(),
+    );
+    let p = PodView {
+        child: 5,
+        child_tree: vec![8, 9],
+        ..pod(Some(home.path()))
+    };
+    assert_eq!(find(&claude(), &p).unwrap().sid, "s-3");
+}
+
+#[test]
+fn claude_missing_status_is_unknown() {
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/3.json"),
+        &json!({"pid": 3, "sessionId": "s-6"}).to_string(),
+    );
+    let info = find(
+        &claude(),
+        &PodView {
+            child: 3,
+            ..pod(Some(home.path()))
+        },
+    )
+    .unwrap();
+    assert!(!info.busy_known && !info.busy, "{info:?}");
+}
+
+/// A pid file for another process must not lend its status or bridge to the matching one.
+#[test]
+fn claude_pid_files_do_not_leak() {
+    let home = TempDir::new();
+    write(home.path().join("sessions/8.json"), &json!({"pid": 999, "sessionId": "s-other", "status": "idle", "bridgeSessionId": "session_X", "name": "other"}).to_string());
+    write(
+        home.path().join("sessions/9.json"),
+        &json!({"pid": 9, "sessionId": "s-9"}).to_string(),
+    );
+    let p = PodView {
+        child: 5,
+        child_tree: vec![8, 9],
+        ..pod(Some(home.path()))
+    };
+    let info = find(&claude(), &p).unwrap();
+    assert!(
+        info.sid == "s-9" && !info.pinned && !info.busy_known && info.title.is_empty(),
+        "{info:?}"
+    );
+}
+
+#[test]
+fn claude_no_pid_file_or_no_session_id_is_none() {
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/2.json"),
+        &json!({"pid": 2}).to_string(),
+    );
+    write(home.path().join("sessions/3.json"), "not json");
+    for child in [1, 2, 3] {
+        assert!(find(
+            &claude(),
+            &PodView {
+                child,
+                ..pod(Some(home.path()))
+            }
+        )
+        .is_none());
+    }
+}
+
+#[test]
+fn claude_without_a_transcript_uses_updated_at() {
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/4.json"),
+        &json!({"pid": 4, "sessionId": "s-7", "updatedAt": 1_700_000_000_000_u64}).to_string(),
+    );
+    let info = find(
+        &claude(),
+        &PodView {
+            child: 4,
+            ..pod(Some(home.path()))
+        },
+    )
+    .unwrap();
+    assert_eq!(info.active, Some(from_unix_ms(1_700_000_000_000)));
+}
+
+// ---- codex ----
+
+struct Row {
+    id: &'static str,
+    cwd: &'static str,
+    created_at: i64,
+    created_ms: i64,
+    updated_ms: i64,
+    source: &'static str,
+    title: &'static str,
+    first: &'static str,
+    archived: i64,
+}
+
+fn row(
+    id: &'static str,
+    cwd: &'static str,
+    created_ms: i64,
+    updated_ms: i64,
+    source: &'static str,
+    title: &'static str,
+    first: &'static str,
+) -> Row {
+    Row {
+        id,
+        cwd,
+        created_at: 0,
+        created_ms,
+        updated_ms,
+        source,
+        title,
+        first,
+        archived: 0,
+    }
+}
+
+/// A codex home with `state_5.sqlite` holding `rows`.
+fn codex_db(rows: &[Row]) -> TempDir {
+    let home = TempDir::new();
+    write_threads(&home.path().join("state_5.sqlite"), rows);
+    home
+}
+
+fn write_threads(db: &Path, rows: &[Row]) {
+    let con = Connection::open(db).unwrap();
+    con.execute_batch(
+        "CREATE TABLE threads (id TEXT, cwd TEXT, created_at INTEGER, updated_at INTEGER,
+ created_at_ms INTEGER, updated_at_ms INTEGER, source TEXT, title TEXT, first_user_message TEXT, archived INTEGER)",
+    )
+    .unwrap();
+    for r in rows {
+        con.execute(
+            "INSERT INTO threads VALUES (?1,?2,?3,0,?4,?5,?6,?7,?8,?9)",
+            rusqlite::params![
+                r.id,
+                r.cwd,
+                r.created_at,
+                r.created_ms,
+                r.updated_ms,
+                r.source,
+                r.title,
+                r.first,
+                r.archived
+            ],
+        )
+        .unwrap();
+    }
+}
+
+fn codex() -> Codex {
+    Codex::new(Path::new("codex"), Path::new(""))
+}
+
+#[test]
+fn codex_picks_session_born_after_start() {
+    let ms = now_ms();
+    let home = codex_db(&[
+        row(
+            "old",
+            "/w",
+            ms - 3_600_000,
+            ms - 3_600_000,
+            "cli",
+            "old",
+            "",
+        ),
+        row("new", "/w", ms + 1000, ms + 5000, "cli", "", "hello there"),
+        row("bot", "/w", ms + 2000, ms + 2000, "exec", "", ""),
+        row("far", "/elsewhere", ms + 1000, ms + 1000, "cli", "", ""),
+    ]);
+    let info = find(&codex(), &pod(Some(home.path()))).unwrap();
+    assert!(
+        info.sid == "new" && info.title == "hello there" && !info.busy_known,
+        "{info:?}"
+    );
+    assert_eq!(info.active, Some(from_unix_ms(ms + 5000)));
+}
+
+#[test]
+fn codex_refuses_to_guess() {
+    let ms = now_ms();
+    let home = codex_db(&[
+        row("a", "/w", ms + 1000, ms, "cli", "", ""),
+        row("b", "/w", ms + 2000, ms, "cli", "", ""),
+    ]);
+    let err = codex().find(&pod(Some(home.path()))).unwrap_err();
+    assert!(matches!(err, FindError::Ambiguous(_)), "{err}");
+    assert!(
+        err.to_string().starts_with("ambiguous: 2 codex sessions"),
+        "{err}"
+    );
+}
+
+#[test]
+fn codex_falls_back_to_recorded_id() {
+    let ms = now_ms();
+    let home = codex_db(&[row("old", "/w", ms - 9_000_000, ms, "cli", "x", "")]);
+    let p = PodView {
+        recorded: Some("old".to_owned()),
+        ..pod(Some(home.path()))
+    };
+    assert_eq!(find(&codex(), &p).unwrap().sid, "old");
+}
+
+/// Pod A was thawed (started = thaw time, recorded = A's id); pod B then started in the same
+/// folder. A's next freeze must not take B's fresh session for its own.
+#[test]
+fn recorded_pod_refuses_another_fresh_session() {
+    let ms = now_ms();
+    let _env = env_lock();
+    let home = codex_db(&[
+        row("A", "/w", ms - 3_600_000, ms, "cli", "", ""),
+        row("B", "/w", ms + 1000, ms + 1000, "cli", "", ""),
+    ]);
+    let p = PodView {
+        recorded: Some("A".to_owned()),
+        ..pod(Some(home.path()))
+    };
+    let err = codex().find(&p).unwrap_err();
+    assert!(matches!(err, FindError::Ambiguous(_)), "codex: {err}");
+    assert!(err
+        .to_string()
+        .contains("another codex session (B) started in this folder since this pod resumed A"));
+
+    let ghome = TempDir::new();
+    gemini_chat(
+        &ghome,
+        "p1",
+        "/w",
+        "session-a.jsonl",
+        "g-a",
+        now() - Duration::from_secs(3600),
+    );
+    gemini_chat(
+        &ghome,
+        "p1",
+        "/w",
+        "session-b.jsonl",
+        "g-b",
+        now() + Duration::from_secs(1),
+    );
+    let p = PodView {
+        recorded: Some("g-a".to_owned()),
+        ..pod(Some(ghome.path()))
+    };
+    assert!(
+        matches!(gemini().find(&p), Err(FindError::Ambiguous(_))),
+        "gemini"
+    );
+
+    let (o, dir) = fake_opencode(&[
+        json!({"id": "ses_a", "created": ms - 999_999, "updated": ms}),
+        json!({"id": "ses_b", "created": ms + 500, "updated": ms + 900}),
+    ]);
+    let p = PodView {
+        cwd: dir.path().to_str().unwrap().to_owned(),
+        recorded: Some("ses_a".to_owned()),
+        ..pod(None)
+    };
+    assert!(
+        matches!(o.find(&p), Err(FindError::Ambiguous(_))),
+        "opencode"
+    );
+}
+
+#[test]
+fn codex_missing_store_is_none() {
+    let home = TempDir::new();
+    assert!(find(&codex(), &pod(Some(home.path()))).is_none());
+    assert!(find(&codex(), &pod(Some(&home.path().join("none")))).is_none());
+}
+
+#[test]
+fn codex_store_without_threads_is_a_store_error() {
+    let home = TempDir::new();
+    Connection::open(home.path().join("state_1.sqlite"))
+        .unwrap()
+        .execute_batch("CREATE TABLE other (x)")
+        .unwrap();
+    let err = codex().find(&pod(Some(home.path()))).unwrap_err();
+    assert!(matches!(err, FindError::Store(_)), "{err}");
+}
+
+#[test]
+fn codex_takes_the_highest_numbered_store() {
+    let ms = now_ms();
+    let home = TempDir::new();
+    write_threads(
+        &home.path().join("state_9.sqlite"),
+        &[row("nine", "/w", ms + 1000, ms, "cli", "", "")],
+    );
+    write_threads(
+        &home.path().join("state_10.sqlite"),
+        &[row("ten", "/w", ms + 1000, ms, "cli", "", "")],
+    );
+    write_threads(
+        &home.path().join("state_2.sqlite"),
+        &[row("two", "/w", ms + 1000, ms, "cli", "", "")],
+    );
+    assert_eq!(find(&codex(), &pod(Some(home.path()))).unwrap().sid, "ten");
+}
+
+#[test]
+fn codex_seconds_fallback_and_archived_rows() {
+    let ms = now_ms();
+    let mut by_seconds = row("secs", "/w", 0, 0, "cli", "", "");
+    by_seconds.created_at = ms / 1000 + 5;
+    let mut gone = row("gone", "/w", ms + 1000, ms, "cli", "", "");
+    gone.archived = 1;
+    let home = codex_db(&[by_seconds, gone]);
+    assert_eq!(find(&codex(), &pod(Some(home.path()))).unwrap().sid, "secs");
+}
+
+#[test]
+fn codex_title_is_cut_to_60_characters() {
+    let ms = now_ms();
+    let long = "ü".repeat(70);
+    let home = codex_db(&[row(
+        "t",
+        "/w",
+        ms + 1000,
+        ms,
+        "cli",
+        Box::leak(long.into_boxed_str()),
+        "",
+    )]);
+    assert_eq!(
+        find(&codex(), &pod(Some(home.path())))
+            .unwrap()
+            .title
+            .chars()
+            .count(),
+        60
+    );
+}
+
+#[test]
+fn codex_opens_a_folder_named_with_uri_characters() {
+    let ms = now_ms();
+    let root = TempDir::new();
+    let home = root.path().join("a?b#c%20d");
+    fs::create_dir(&home).unwrap();
+    write_threads(
+        &home.join("state_5.sqlite"),
+        &[row("odd", "/w", ms + 1000, ms, "cli", "", "")],
+    );
+    assert_eq!(find(&codex(), &pod(Some(&home))).unwrap().sid, "odd");
+}
+
+// ---- gemini ----
+
+fn gemini() -> Gemini {
+    Gemini::new(Path::new("gemini"), Path::new(""))
+}
+
+fn rfc3339(t: SystemTime) -> String {
+    OffsetDateTime::from(t).format(&Rfc3339).unwrap()
+}
+
+fn gemini_chat(home: &TempDir, proj: &str, cwd: &str, file: &str, sid: &str, start: SystemTime) {
+    write(
+        home.path().join("tmp").join(proj).join(".project_root"),
+        cwd,
+    );
+    let head = json!({"sessionId": sid, "startTime": rfc3339(start), "kind": "main"});
+    write(
+        home.path().join("tmp").join(proj).join("chats").join(file),
+        &format!("{head}\n"),
+    );
+}
+
+#[test]
+fn gemini_reads_chat_files_for_this_folder() {
+    let home = TempDir::new();
+    let start = now() + Duration::from_secs(1);
+    gemini_chat(&home, "p1", "/w", "session-a.jsonl", "g-1", start);
+    gemini_chat(&home, "p2", "/other", "session-b.jsonl", "g-2", start);
+    assert_eq!(find(&gemini(), &pod(Some(home.path()))).unwrap().sid, "g-1");
+}
+
+#[test]
+fn gemini_ignores_old_session_and_falls_back_to_recorded() {
+    let home = TempDir::new();
+    gemini_chat(
+        &home,
+        "p1",
+        "/w",
+        "session-old.jsonl",
+        "g-old",
+        now() - Duration::from_secs(3600),
+    );
+    gemini_chat(
+        &home,
+        "p1",
+        "/w",
+        "session-new.jsonl",
+        "g-new",
+        now() + Duration::from_secs(1),
+    );
+    assert_eq!(
+        find(&gemini(), &pod(Some(home.path()))).unwrap().sid,
+        "g-new"
+    );
+    // only the old one exists: not new, and not recorded -> nothing
+    let home2 = TempDir::new();
+    gemini_chat(
+        &home2,
+        "p1",
+        "/w",
+        "session-old.jsonl",
+        "g-old",
+        now() - Duration::from_secs(3600),
+    );
+    assert!(find(&gemini(), &pod(Some(home2.path()))).is_none());
+    let p = PodView {
+        recorded: Some("g-old".to_owned()),
+        ..pod(Some(home2.path()))
+    };
+    assert_eq!(find(&gemini(), &p).unwrap().sid, "g-old");
+}
+
+#[test]
+fn gemini_ambiguous_and_missing_home() {
+    let home = TempDir::new();
+    gemini_chat(
+        &home,
+        "p1",
+        "/w",
+        "session-a.jsonl",
+        "g-a",
+        now() + Duration::from_secs(1),
+    );
+    gemini_chat(
+        &home,
+        "p1",
+        "/w",
+        "session-b.jsonl",
+        "g-b",
+        now() + Duration::from_secs(2),
+    );
+    assert!(matches!(
+        gemini().find(&pod(Some(home.path()))),
+        Err(FindError::Ambiguous(_))
+    ));
+    let none = TempDir::new();
+    assert!(find(&gemini(), &pod(Some(&none.path().join("none")))).is_none());
+}
+
+#[test]
+fn gemini_skips_subagent_chats_bad_times_and_reads_whole_json_files() {
+    let home = TempDir::new();
+    let fresh = rfc3339(now() + Duration::from_secs(1));
+    write(home.path().join("tmp/p/.project_root"), "/w\n");
+    let chats = home.path().join("tmp/p/chats");
+    write(
+        chats.join("session-sub.jsonl"),
+        &format!(
+            "{}\n",
+            json!({"sessionId": "g-sub", "startTime": fresh, "kind": "subagent"})
+        ),
+    );
+    write(
+        chats.join("session-bad.jsonl"),
+        &format!(
+            "{}\n",
+            json!({"sessionId": "g-bad", "startTime": "yesterday"})
+        ),
+    );
+    write(
+        chats.join("session-w.json"),
+        &serde_json::to_string_pretty(
+            &json!({"sessionId": "g-w", "startTime": fresh, "messages": [1, 2]}),
+        )
+        .unwrap(),
+    );
+    write(
+        chats.join("other.json"),
+        &json!({"sessionId": "g-x", "startTime": fresh}).to_string(),
+    );
+    assert_eq!(find(&gemini(), &pod(Some(home.path()))).unwrap().sid, "g-w");
+}
+
+// ---- opencode ----
+
+/// A fake `opencode` that prints `rows`; the folder is also the rows' directory when a row has none.
+fn fake_opencode(rows: &[Value]) -> (OpenCode, TempDir) {
+    let dir = TempDir::new();
+    let d = dir.path().to_str().unwrap();
+    let rows: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            match r.get("directory").and_then(Value::as_str) {
+                None => r["directory"] = json!(d),
+                // "@/x" is "x" inside the fake's own folder
+                Some(rel) if rel.starts_with('@') => {
+                    r["directory"] = json!(format!("{d}{}", &rel[1..]));
+                }
+                Some(_) => {}
+            }
+            r
+        })
+        .collect();
+    let bin = dir.path().join("opencode");
+    write(
+        &bin,
+        &format!("#!/bin/sh\ncat <<'X'\n{}\nX\n", Value::Array(rows)),
+    );
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = OpenCode::new(&bin, Path::new(""));
+    a.0.set_help(YARGS_HELP, "opencode");
+    (a, dir)
+}
+
+fn oc_pod(dir: &TempDir) -> PodView {
+    PodView {
+        cwd: dir.path().to_str().unwrap().to_owned(),
+        ..pod(None)
+    }
+}
+
+#[test]
+fn opencode_uses_session_list() {
+    let _env = env_lock();
+    let ms = now_ms();
+    let (a, dir) = fake_opencode(&[
+        json!({"id": "ses_new", "title": "t", "created": ms + 500, "updated": ms + 900}),
+        json!({"id": "ses_old", "title": "o", "created": ms - 999_999, "updated": ms}),
+    ]);
+    let info = find(&a, &oc_pod(&dir)).unwrap();
+    assert_eq!((info.sid.as_str(), info.title.as_str()), ("ses_new", "t"));
+    assert_eq!(info.active, Some(from_unix_ms(ms + 900)));
+}
+
+#[test]
+fn opencode_filters_folder_and_age() {
+    let _env = env_lock();
+    let ms = now_ms();
+    let other = TempDir::new();
+    let o = other.path().to_str().unwrap();
+    let (a, dir) = fake_opencode(&[
+        json!({"id": "ses_other", "created": ms + 500, "updated": ms + 900, "directory": o}),
+        json!({"id": "ses_old", "created": ms - 999_999, "updated": ms, "directory": o}),
+    ]);
+    // rows are in another folder only: nothing for this pod
+    assert!(find(&a, &oc_pod(&dir)).is_none());
+    let (a, dir) = fake_opencode(&[
+        json!({"id": "ses_old", "created": ms - 999_999, "updated": ms}),
+        json!({"id": "ses_x", "created": ms + 1, "directory": o}),
+    ]);
+    assert!(find(&a, &oc_pod(&dir)).is_none());
+}
+
+#[test]
+fn opencode_ignores_old_session_in_same_folder() {
+    let _env = env_lock();
+    let ms = now_ms();
+    let (a, dir) =
+        fake_opencode(&[json!({"id": "ses_old", "created": ms - 999_999, "updated": ms})]);
+    assert!(find(&a, &oc_pod(&dir)).is_none());
+    let p = PodView {
+        recorded: Some("ses_old".to_owned()),
+        ..oc_pod(&dir)
+    };
+    assert_eq!(find(&a, &p).unwrap().sid, "ses_old");
+}
+
+#[test]
+fn opencode_ambiguous_and_missing_binary() {
+    let _env = env_lock();
+    let ms = now_ms();
+    let (a, dir) = fake_opencode(&[
+        json!({"id": "a", "created": ms + 100}),
+        json!({"id": "b", "created": ms + 200}),
+    ]);
+    assert!(matches!(
+        a.find(&oc_pod(&dir)),
+        Err(FindError::Ambiguous(_))
+    ));
+    let mut m = OpenCode::new(&dir.path().join("missing"), Path::new(""));
+    m.0.set_help(YARGS_HELP, "opencode");
+    assert!(find(&m, &oc_pod(&dir)).is_none());
+}
+
+#[test]
+fn opencode_project_argument_names_the_folder_and_the_env_overrides_the_binary() {
+    let _env = env_lock();
+    let ms = now_ms();
+    let (a, dir) =
+        fake_opencode(&[json!({"id": "ses_p", "created": ms + 1, "directory": "@/proj"})]);
+    // the fake runs in the pod's folder, which must exist
+    let deep = dir.path().join("a/b");
+    fs::create_dir_all(&deep).unwrap();
+    let p = PodView {
+        args: strings(&["../x/../../proj/."]),
+        cwd: deep.to_str().unwrap().to_owned(),
+        ..pod(None)
+    };
+    assert_eq!(find(&a, &p).unwrap().sid, "ses_p");
+    let abs = format!("{}/proj", dir.path().display());
+    let p = PodView {
+        args: vec![abs.clone()],
+        ..oc_pod(&dir)
+    };
+    assert_eq!(find(&a, &p).unwrap().sid, "ses_p");
+
+    let missing = OpenCode::new(&dir.path().join("missing"), Path::new(""));
+    std::env::set_var("CRYOPOD_OPENCODE_BIN", dir.path().join("opencode"));
+    let found = find(
+        &missing,
+        &PodView {
+            args: vec![abs],
+            ..oc_pod(&dir)
+        },
+    );
+    std::env::remove_var("CRYOPOD_OPENCODE_BIN");
+    assert_eq!(found.unwrap().sid, "ses_p");
+}
+
+#[test]
+fn opencode_output_times_out_and_kills() {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "sleep 30"]);
+    let t = std::time::Instant::now();
+    assert!(opencode::output(cmd, Duration::from_millis(200)).is_none());
+    assert!(t.elapsed() < Duration::from_secs(10));
+    let mut ok = Command::new("sh");
+    ok.args(["-c", "echo hi"]);
+    assert_eq!(
+        opencode::output(ok, Duration::from_secs(10)).unwrap(),
+        b"hi\n"
+    );
+    let mut failing = Command::new("sh");
+    failing.args(["-c", "echo hi; exit 3"]);
+    assert!(opencode::output(failing, Duration::from_secs(10)).is_none());
+}
+
+use std::process::Command;
+
+// ---- shared ----
+
+fn with_help<A>(mut a: A, base: impl FnOnce(&mut A) -> &mut Base, text: &str, prog: &str) -> A {
+    base(&mut a).set_help(text, prog);
+    a
+}
+
+type Case<'a> = (&'a str, Box<dyn Agent>, Vec<&'a str>, Info, Vec<&'a str>);
+
+#[test]
+fn resume_argv() {
+    let b = Path::new("");
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "claude",
+            Box::new(with_help(
+                Claude::new(b, b),
+                |a| &mut a.0,
+                CLAUDE_HELP,
+                "claude",
+            )),
+            vec!["--model", "opus", "fix it"],
+            Info {
+                sid: "SID".into(),
+                ..Info::default()
+            },
+            vec!["claude", "--model", "opus", "--resume", "SID"],
+        ),
+        (
+            "claude empty",
+            Box::new(with_help(
+                Claude::new(b, b),
+                |a| &mut a.0,
+                CLAUDE_HELP,
+                "claude",
+            )),
+            vec!["--model", "opus", "fix it"],
+            Info {
+                sid: "SID".into(),
+                empty: true,
+                ..Info::default()
+            },
+            vec!["claude", "--model", "opus"],
+        ),
+        (
+            "codex",
+            Box::new(with_help(
+                Codex::new(b, b),
+                |a| &mut a.0,
+                CODEX_HELP,
+                "codex",
+            )),
+            vec!["resume", "OLD", "-m", "gpt"],
+            Info {
+                sid: "SID".into(),
+                ..Info::default()
+            },
+            vec!["codex", "resume", "SID", "-m", "gpt"],
+        ),
+        (
+            "gemini",
+            Box::new(with_help(
+                Gemini::new(b, b),
+                |a| &mut a.0,
+                GEMINI_HELP,
+                "gemini",
+            )),
+            vec!["-i", "hello", "-m", "flash"],
+            Info {
+                sid: "SID".into(),
+                ..Info::default()
+            },
+            vec!["gemini", "-m", "flash", "--resume", "SID"],
+        ),
+        (
+            "opencode",
+            Box::new(with_help(
+                OpenCode::new(b, b),
+                |a| &mut a.0,
+                YARGS_HELP,
+                "opencode",
+            )),
+            vec!["myproj", "--prompt", "hi", "-m", "a/b"],
+            Info {
+                sid: "SID".into(),
+                ..Info::default()
+            },
+            vec!["opencode", "myproj", "-m", "a/b", "-s", "SID"],
+        ),
+    ];
+    for (label, agent, args, info, want) in cases {
+        let got = agent.resume_argv(agent.name(), &strings(&args), &info);
+        assert_eq!(got, want, "{label}");
+    }
+}
+
+#[test]
+fn codex_resume_drops_flags_resume_does_not_take() {
+    let a = with_help(codex(), |a| &mut a.0, CODEX_HELP, "codex");
+    // the fixture's `resume` lists only -m/--model, so -c and its value go
+    let got = a.resume_argv(
+        "codex",
+        &strings(&["-c", "k=v", "--last", "-m", "gpt"]),
+        &Info {
+            sid: "S".into(),
+            ..Info::default()
+        },
+    );
+    assert_eq!(got, ["codex", "resume", "S", "-m", "gpt"]);
+}
+
+#[test]
+fn interactive_and_recorded() {
+    let none = Path::new("");
+    let c = with_help(Claude::new(none, none), |a| &mut a.0, CLAUDE_HELP, "claude");
+    assert!(c.interactive(&strings(&["--model", "x", "hi"])));
+    assert!(!c.interactive(&strings(&["-p", "hi"])));
+    assert!(!c.interactive(&strings(&["mcp", "list"])));
+    let g = with_help(Gemini::new(none, none), |a| &mut a.0, GEMINI_HELP, "gemini");
+    assert!(!g.interactive(&strings(&["question"])));
+    assert!(g.interactive(&strings(&["-m", "x"])));
+    assert!(g
+        .recorded_id(&strings(&["-r", "11111111-2222-3333-4444-555555555555"]))
+        .is_some());
+    assert!(g.recorded_id(&strings(&["-r", "latest"])).is_none());
+    let x = with_help(Codex::new(none, none), |a| &mut a.0, CODEX_HELP, "codex");
+    assert_eq!(
+        x.recorded_id(&strings(&["resume", "OLD"])).as_deref(),
+        Some("OLD")
+    );
+    assert!(x.interactive(&strings(&["resume", "OLD"])));
+    assert!(!x.interactive(&strings(&["exec", "hi"])));
+    let o = OpenCode::new(none, none);
+    assert_eq!(
+        o.recorded_id(&strings(&["--session=ses_1"])).as_deref(),
+        Some("ses_1")
+    );
+    assert!(new("nope", Path::new("x"), Path::new("")).is_none());
+    assert_eq!(names().len(), 4);
+    assert!(names()
+        .into_iter()
+        .all(|n| new(n, Path::new("x"), Path::new("")).is_some()));
+}
+
+#[test]
+fn interactive_rejects_one_shot_flags() {
+    let c = with_help(claude(), |a| &mut a.0, "", "claude");
+    for args in [
+        &["-p", "hi"][..],
+        &["--print=json"],
+        &["--model", "x", "-v"],
+        &["--version"],
+        &["-V"],
+        &["-h"],
+        &["--help"],
+    ] {
+        assert!(!c.interactive(&strings(args)), "{args:?}");
+    }
+    for args in [
+        &[][..],
+        &["--model", "x", "hi"],
+        &["--prompt", "x"],
+        &["-c"],
+    ] {
+        assert!(c.interactive(&strings(args)), "{args:?}");
+    }
+    let c = with_help(claude(), |a| &mut a.0, CLAUDE_HELP, "claude");
+    assert!(!c.interactive(&strings(&["--model", "x", "mcp"])));
+    assert!(
+        c.interactive(&strings(&["--model", "mcp"])),
+        "a flag value is not a subcommand"
+    );
+    assert!(c.interactive(&strings(&["fix mcp"])));
+}
+
+/// The recorded session itself showing up as fresh (clock slack) is still this pod's.
+#[test]
+fn pick_recorded_that_is_fresh() {
+    fn by(v: &String) -> &str {
+        v
+    }
+    let s = |t: &str| t.to_owned();
+    assert_eq!(
+        pick(vec![s("A")], Some(s("A")), "A", by, "x").unwrap(),
+        Some(s("A"))
+    );
+    assert!(matches!(
+        pick(vec![s("B")], Some(s("A")), "A", by, "x"),
+        Err(FindError::Ambiguous(_))
+    ));
+    assert_eq!(pick(vec![s("B")], None, "", by, "x").unwrap(), Some(s("B")));
+    assert_eq!(
+        pick(Vec::new(), Some(s("A")), "A", by, "x").unwrap(),
+        Some(s("A"))
+    );
+    assert_eq!(pick(Vec::new(), None, "", by, "x").unwrap(), None);
+    assert!(matches!(
+        pick(vec![s("B"), s("C")], None, "", by, "x"),
+        Err(FindError::Ambiguous(_))
+    ));
+}
+
+#[test]
+fn home_uses_the_env_then_home() {
+    let _env = env_lock();
+    let (old_claude, old_home) = (
+        std::env::var_os("CLAUDE_CONFIG_DIR"),
+        std::env::var_os("HOME"),
+    );
+    std::env::set_var("CLAUDE_CONFIG_DIR", "/x/claude");
+    let set = claude().home();
+    std::env::set_var("CLAUDE_CONFIG_DIR", "");
+    std::env::set_var("HOME", "/h");
+    let fallback = claude().home();
+    let none = OpenCode::new(Path::new("o"), Path::new("")).home();
+    for (k, v) in [("CLAUDE_CONFIG_DIR", old_claude), ("HOME", old_home)] {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+    assert_eq!(set, Some(PathBuf::from("/x/claude")));
+    assert_eq!(fallback, Some(PathBuf::from("/h/.claude")));
+    assert_eq!(none, None);
+}
+
+#[test]
+fn clean_path_is_lexical() {
+    for (from, want) in [
+        ("/a/b/../c/./d", "/a/c/d"),
+        ("/../a", "/a"),
+        ("/a//b/", "/a/b"),
+        ("a/../..", ".."),
+        ("a/..", "."),
+    ] {
+        assert_eq!(clean_path(Path::new(from)), Path::new(want), "{from}");
+    }
+}
+
+#[test]
+fn recorded_id_of_empty_value_is_none() {
+    let o = OpenCode::new(Path::new(""), Path::new(""));
+    assert!(o.recorded_id(&strings(&["-s"])).is_none());
+    assert_eq!(
+        o.recorded_id(&strings(&["-s", "ses_2"])).as_deref(),
+        Some("ses_2")
+    );
+}

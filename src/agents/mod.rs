@@ -1,0 +1,319 @@
+//! One adapter per supported AI agent: it finds the pod's session, says whether the agent is
+//! busy, and builds the resume command. A wrong session id thaws the user into the wrong chat,
+//! so when two sessions could be the pod's, the adapters refuse to guess.
+
+#![cfg_attr(not(test), expect(dead_code, reason = "callers arrive in later tasks"))]
+
+mod claude;
+mod codex;
+mod gemini;
+mod opencode;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashSet;
+use std::env;
+use std::fmt;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::help::{self, Help};
+
+/// What an adapter may know about the pod.
+#[derive(Clone, Debug)]
+pub(crate) struct PodView {
+    pub(crate) child: i32,
+    pub(crate) child_tree: Vec<i32>,
+    pub(crate) cwd: String,
+    pub(crate) started: SystemTime,
+    pub(crate) args: Vec<String>,
+    /// The session id the agent was told to resume, if any.
+    pub(crate) recorded: Option<String>,
+    /// Overrides the agent's home folder.
+    pub(crate) home: Option<PathBuf>,
+}
+
+impl PodView {
+    /// The recorded id; an empty one counts as none.
+    fn recorded_id(&self) -> &str {
+        self.recorded.as_deref().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the four flags are separate facts the pod reads one by one"
+)]
+pub(crate) struct Info {
+    pub(crate) sid: String,
+    pub(crate) title: String,
+    pub(crate) busy_known: bool,
+    pub(crate) busy: bool,
+    pub(crate) active: Option<SystemTime>,
+    /// The session has no transcript yet, so there is nothing to resume.
+    pub(crate) empty: bool,
+    /// The agent holds something a freeze would break; `--force` does not skip it.
+    pub(crate) pinned: bool,
+    /// Shown to the user when `pinned`.
+    pub(crate) pinned_why: String,
+}
+
+#[derive(Debug)]
+pub(crate) enum FindError {
+    /// More than one session could be the pod's; the text says which.
+    Ambiguous(String),
+    Io(io::Error),
+    /// The agent's session store could not be read.
+    Store(String),
+}
+
+impl fmt::Display for FindError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FindError::Ambiguous(why) => write!(f, "ambiguous: {why}"),
+            FindError::Io(e) => e.fmt(f),
+            FindError::Store(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for FindError {}
+
+impl From<io::Error> for FindError {
+    fn from(e: io::Error) -> FindError {
+        FindError::Io(e)
+    }
+}
+
+pub(crate) trait Agent: Send + Sync {
+    fn base(&self) -> &Base;
+
+    fn name(&self) -> &str {
+        self.base().name
+    }
+
+    /// The agent's home folder: its env var, else a folder under `$HOME`.
+    fn home(&self) -> Option<PathBuf> {
+        self.base().home()
+    }
+
+    /// Whether `args` start an interactive session. A one-shot flag does not, nor does a
+    /// subcommand named in the agent's `--help` (the agent may allow some, like codex `resume`).
+    fn interactive(&self, args: &[String]) -> bool {
+        self.base().interactive(args)
+    }
+
+    /// The session id the agent was told to resume.
+    fn recorded_id(&self, _args: &[String]) -> Option<String> {
+        None
+    }
+
+    /// `Ok(None)`: nothing found (no store, no binary, no match).
+    fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError>;
+
+    fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String>;
+}
+
+pub(crate) fn names() -> [&'static str; 4] {
+    ["claude", "codex", "gemini", "opencode"]
+}
+
+/// `None` for an unsupported agent name.
+pub(crate) fn new(name: &str, bin: &Path, state_dir: &Path) -> Option<Box<dyn Agent>> {
+    Some(match name {
+        "claude" => Box::new(claude::Claude::new(bin, state_dir)),
+        "codex" => Box::new(codex::Codex::new(bin, state_dir)),
+        "gemini" => Box::new(gemini::Gemini::new(bin, state_dir)),
+        "opencode" => Box::new(opencode::OpenCode::new(bin, state_dir)),
+        _ => return None,
+    })
+}
+
+type LoadHelp = Box<dyn Fn(&[&str]) -> Help + Send + Sync>;
+
+/// What the four adapters share.
+pub(crate) struct Base {
+    name: &'static str,
+    bin: PathBuf,
+    /// Flags a resume must not repeat.
+    drop: HashSet<&'static str>,
+    /// Flags after which the agent answers and exits.
+    oneshot: HashSet<&'static str>,
+    /// Subcommands that still start a session.
+    ok: HashSet<&'static str>,
+    home_env: Option<&'static str>,
+    /// Under `$HOME`; `None`: the agent has no home folder.
+    home_dir: Option<&'static str>,
+    load: LoadHelp,
+}
+
+impl Base {
+    fn new(name: &'static str, bin: &Path, state_dir: &Path) -> Base {
+        let (bin, state_dir) = (bin.to_path_buf(), state_dir.to_path_buf());
+        Base {
+            name,
+            bin: bin.clone(),
+            drop: HashSet::new(),
+            oneshot: HashSet::from(["-h", "--help", "-v", "--version", "-V"]),
+            ok: HashSet::new(),
+            home_env: None,
+            home_dir: None,
+            load: Box::new(move |sub| help::load(&state_dir, &bin, sub)),
+        }
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        if let Some(v) = self
+            .home_env
+            .and_then(env::var_os)
+            .filter(|v| !v.is_empty())
+        {
+            return Some(PathBuf::from(v));
+        }
+        let user = env::var_os("HOME").filter(|h| !h.is_empty())?;
+        Some(Path::new(&user).join(self.home_dir?))
+    }
+
+    fn home_of(&self, pod: &PodView) -> Option<PathBuf> {
+        pod.home.clone().or_else(|| self.home())
+    }
+
+    fn interactive(&self, args: &[String]) -> bool {
+        let one_shot = args.iter().any(|a| {
+            self.oneshot
+                .contains(a.split_once('=').map_or(a.as_str(), |(n, _)| n))
+        });
+        if one_shot {
+            return false;
+        }
+        let h = self.help(&[]);
+        let first = help::positionals(args, &h.flags).into_iter().next();
+        !first.is_some_and(|w| h.cmds.contains(&w) && !self.ok.contains(w.as_str()))
+    }
+
+    fn help(&self, sub: &[&str]) -> Help {
+        (self.load)(sub)
+    }
+
+    /// The flags to start again with: the shared `drop` set plus `extra`.
+    fn clean(
+        &self,
+        args: &[String],
+        extra: &HashSet<&str>,
+        mode: help::Positionals,
+    ) -> Vec<String> {
+        let mut drop: HashSet<&str> = self.drop.clone();
+        drop.extend(extra);
+        help::clean(args, &self.help(&[]).flags, &drop, mode)
+    }
+
+    /// Test seam: parse `text` instead of running the binary; a subcommand has one flag.
+    #[cfg(test)]
+    fn set_help(&mut self, text: &str, prog: &str) {
+        let (text, prog) = (text.to_owned(), prog.to_owned());
+        self.load = Box::new(move |sub| {
+            if sub.is_empty() {
+                help::parse(&text, &prog)
+            } else {
+                help::parse("Options:\n  -m, --model <MODEL>  m\n", &prog)
+            }
+        });
+    }
+}
+
+/// Takes the one session born after the pod started; with several it refuses to guess.
+/// A pod with a recorded session id keeps that one: a fresh session with another id may be a
+/// second pod's chat in the same folder, so this refuses rather than resume the wrong chat.
+fn pick<T>(
+    mut fresh: Vec<T>,
+    recorded: Option<T>,
+    recorded_id: &str,
+    id: impl Fn(&T) -> &str,
+    what: &str,
+) -> Result<Option<T>, FindError> {
+    if fresh.len() > 1 {
+        return Err(FindError::Ambiguous(format!(
+            "{} {what} sessions started in this folder since this pod started; cryopod will not guess which one is this pod's",
+            fresh.len()
+        )));
+    }
+    if !recorded_id.is_empty() {
+        if let Some(f) = fresh.first().filter(|f| id(f) != recorded_id) {
+            return Err(FindError::Ambiguous(format!(
+                "another {what} session ({}) started in this folder since this pod resumed {recorded_id}; cryopod will not guess which one is this pod's",
+                id(f)
+            )));
+        }
+        return Ok(recorded);
+    }
+    Ok(fresh.pop())
+}
+
+/// A session counts as new if it began just before the pod's clock started.
+const SLACK: Duration = Duration::from_secs(2);
+
+/// The earliest start that counts as "born after the pod started".
+fn born_after(started: SystemTime) -> SystemTime {
+    started.checked_sub(SLACK).unwrap_or(started)
+}
+
+fn unix_ms(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn from_unix_ms(ms: i64) -> SystemTime {
+    u64::try_from(ms).map_or(UNIX_EPOCH, |ms| UNIX_EPOCH + Duration::from_millis(ms))
+}
+
+/// Milliseconds since the epoch as JSON writes them (a float); `None` if negative or absurd.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the range check above the cast makes it exact: ms is whole, 0..2^53"
+)]
+fn from_unix_ms_f64(ms: f64) -> Option<SystemTime> {
+    let ms = ms.trunc();
+    if !(0.0..9_007_199_254_740_992.0).contains(&ms) {
+        return None;
+    }
+    UNIX_EPOCH.checked_add(Duration::from_millis(ms as u64))
+}
+
+/// Go's `filepath.Clean` for the paths opencode reports: lexical, no symlinks.
+fn clean_path(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            // `/..` is `/`; a leading `..` of a relative path stays.
+            Component::ParentDir if out.has_root() => {}
+            c => out.push(c),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+/// The sorted paths in `dir` whose file name passes `keep`; a missing or unreadable folder is empty.
+fn list(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(&keep))
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
+}

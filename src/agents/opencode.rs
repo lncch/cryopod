@@ -1,0 +1,137 @@
+//! opencode: `opencode session list --format json`, run in the pod's folder.
+
+use std::collections::HashSet;
+use std::env;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use serde::Deserialize;
+
+use super::{
+    born_after, clean_path, from_unix_ms_f64, pick, Agent, Base, FindError, Info, PodView,
+};
+use crate::help::{self, Positionals};
+
+const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(super) struct OpenCode(pub(super) Base);
+
+impl OpenCode {
+    pub(super) fn new(bin: &Path, state_dir: &Path) -> OpenCode {
+        let mut b = Base::new("opencode", bin, state_dir);
+        b.drop = HashSet::from(["-c", "--continue", "-s", "--session", "--fork", "--prompt"]);
+        OpenCode(b)
+    }
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct Session {
+    id: String,
+    title: String,
+    directory: String,
+    created: f64,
+    updated: f64,
+}
+
+/// Runs `cmd` and returns its stdout; `None` if it did not start, failed or took longer than
+/// `timeout` (then it is killed).
+pub(super) fn output(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let Ok(buf) = rx.recv_timeout(timeout) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    child.wait().ok()?.success().then_some(buf)
+}
+
+impl Agent for OpenCode {
+    fn base(&self) -> &Base {
+        &self.0
+    }
+
+    fn recorded_id(&self, args: &[String]) -> Option<String> {
+        for (i, a) in args.iter().enumerate() {
+            let (name, val) = a.split_once('=').unwrap_or((a, ""));
+            if name == "-s" || name == "--session" {
+                let val = if val.is_empty() {
+                    args.get(i + 1).map_or("", String::as_str)
+                } else {
+                    val
+                };
+                return Some(val.to_owned()).filter(|v| !v.is_empty());
+            }
+        }
+        None
+    }
+
+    fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {
+        let bin = env::var_os("CRYOPOD_OPENCODE_BIN")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| self.0.bin.clone(), Into::into);
+        let mut cmd = Command::new(bin);
+        cmd.args(["session", "list", "--format", "json", "-n", "50"])
+            .current_dir(&pod.cwd);
+        // opencode not runnable, or unreadable output: no session to report.
+        let Some(out) = output(cmd, LIST_TIMEOUT) else {
+            return Ok(None);
+        };
+        let rows: Vec<Session> = if out.trim_ascii().is_empty() {
+            Vec::new()
+        } else {
+            match serde_json::from_slice::<Option<Vec<Session>>>(&out) {
+                Ok(rows) => rows.unwrap_or_default(),
+                Err(_) => return Ok(None),
+            }
+        };
+        let mut folder = pod.cwd.clone();
+        if let Some(first) = help::positionals(&pod.args, &self.0.help(&[]).flags).first() {
+            let p = Path::new(&pod.cwd).join(first); // an absolute `first` replaces the folder
+            folder = clean_path(&p).to_string_lossy().into_owned();
+        }
+        let recorded = pod.recorded_id();
+        let floor = born_after(pod.started);
+        let born = |s: &Session| from_unix_ms_f64(s.created).is_some_and(|t| t >= floor);
+        let fresh = rows
+            .iter()
+            .filter(|s| s.directory == folder && born(s))
+            .cloned()
+            .collect();
+        let rec = (!recorded.is_empty())
+            .then(|| rows.iter().find(|s| s.id == recorded).cloned())
+            .flatten();
+        Ok(
+            pick(fresh, rec, recorded, |s| &s.id, "opencode")?.map(|s| Info {
+                active: from_unix_ms_f64(s.updated).or(Some(SystemTime::UNIX_EPOCH)),
+                sid: s.id,
+                title: s.title,
+                ..Info::default()
+            }),
+        )
+    }
+
+    fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String> {
+        let mut out = vec![name.to_owned()];
+        // opencode's positional is a project folder, not a prompt: keep it.
+        out.extend(self.0.clean(args, &HashSet::new(), Positionals::Keep));
+        out.extend(["-s".to_owned(), info.sid.clone()]);
+        out
+    }
+}
