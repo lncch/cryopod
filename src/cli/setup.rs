@@ -175,8 +175,14 @@ fn setup_run(
         return 0;
     };
     for f in files {
-        let old = fs::read(&f).unwrap_or_default();
         let shown = f.display();
+        let old = match read_rc(&f) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("cryopod: {shown}: {e}; nothing written");
+                return 1;
+            }
+        };
         if has_block(&old) {
             let _ = writeln!(out, "{shown}: already set up. Nothing changed.");
             continue;
@@ -211,6 +217,22 @@ fn setup_run(
         let _ = writeln!(out, "Added to {shown}. Open a new shell to use it.");
     }
     0
+}
+
+/// The rc file's bytes; a missing file is empty. Any other read error, or a symlink to a
+/// missing file, is an error: writing would replace what is there.
+fn read_rc(f: &Path) -> io::Result<Vec<u8>> {
+    match fs::read(f) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if fs::symlink_metadata(f).is_ok() {
+                return Err(io::Error::other(
+                    "a symlink to a missing file; not replacing the link",
+                ));
+            }
+            Ok(Vec::new())
+        }
+        r => r,
+    }
 }
 
 pub(super) fn uninstall(args: &[String]) -> i32 {
@@ -408,6 +430,38 @@ mod tests {
             0o640,
             "mode lost"
         );
+    }
+
+    /// An rc file that exists but cannot be read must not be replaced by the block alone.
+    #[test]
+    fn setup_refuses_an_unreadable_rc() {
+        let home = TempDir::new();
+        let rc = home.path().join(".zshrc");
+        fs::write(&rc, "export KEEP=1\n").expect("write");
+        fs::set_permissions(&rc, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let (code, _) = setup_with(home.path(), "/bin/zsh", None, &["--yes"]);
+        fs::set_permissions(&rc, fs::Permissions::from_mode(0o600)).expect("chmod back");
+        assert_eq!(code, 1, "an unreadable rc must be refused");
+        assert_eq!(read(&rc), "export KEEP=1\n", "rc replaced");
+    }
+
+    /// A symlink to a missing file is left alone, not replaced by a regular file.
+    #[test]
+    fn setup_refuses_a_dangling_symlink_rc() {
+        let home = TempDir::new();
+        let link = home.path().join(".zshrc");
+        let target = home.path().join("dots").join("zshrc");
+        symlink(&target, &link).expect("symlink");
+        let (code, _) = setup_with(home.path(), "/bin/zsh", None, &["--yes"]);
+        assert_eq!(code, 1, "a dangling symlink rc must be refused");
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("lstat")
+                .file_type()
+                .is_symlink(),
+            "symlink replaced"
+        );
+        assert!(!target.exists(), "wrote through a dangling symlink");
     }
 
     #[test]
