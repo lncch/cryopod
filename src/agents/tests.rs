@@ -547,6 +547,28 @@ fn codex_opens_a_folder_named_with_uri_characters() {
     assert_eq!(find(&codex(), &pod(Some(&home))).unwrap().sid, "odd");
 }
 
+fn dir_names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// The store is opened read only: in the default journal mode no -journal, -wal or -shm file
+/// appears next to it. (A WAL-mode store gets -wal and -shm on open, as with Go's `mode=ro`:
+/// SQLite needs them to read while Codex writes; see PORTING.md.)
+#[test]
+fn codex_find_creates_no_sqlite_side_files() {
+    let ms = now_ms();
+    let home = codex_db(&[row("s", "/w", ms + 1000, ms, "cli", "", "")]);
+    let before = dir_names(home.path());
+    assert_eq!(before, ["state_5.sqlite"]);
+    assert_eq!(find(&codex(), &pod(Some(home.path()))).unwrap().sid, "s");
+    assert_eq!(dir_names(home.path()), before, "find left files behind");
+}
+
 // ---- gemini ----
 
 fn gemini() -> Gemini {
