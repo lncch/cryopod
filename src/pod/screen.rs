@@ -2,12 +2,13 @@
 //! the text helpers it needs.
 
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
+use nix::poll::PollFlags;
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::sys;
@@ -41,7 +42,7 @@ impl Screen {
         let mut g = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if g.0 == Some(generation) {
             if let Some(out) = &mut g.1 {
-                let _ = out.write_all(b);
+                let _ = write_all_waiting(out, b);
             }
         }
     }
@@ -49,7 +50,7 @@ impl Screen {
     pub(super) fn print(&self, s: &str) {
         let mut g = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(out) = &mut g.1 {
-            let _ = out.write_all(s.as_bytes());
+            let _ = write_all_waiting(out, s.as_bytes());
         }
     }
 
@@ -68,6 +69,22 @@ impl Screen {
     pub(super) fn set_generation(&self, generation: Option<u64>) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).0 = generation;
     }
+}
+
+/// `write_all` that waits when the terminal was made non-blocking, so no output is dropped.
+fn write_all_waiting<W: Write + AsFd>(out: &mut W, mut b: &[u8]) -> io::Result<()> {
+    while !b.is_empty() {
+        match out.write(b) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => b = &b[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                sys::wait_ready(out.as_fd(), PollFlags::POLLOUT)?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Whether the pod turned focus reporting on and has not turned it off: the panic hook must
@@ -147,6 +164,34 @@ mod tests {
             .with_hms(hour, minute, 0)
             .unwrap()
             .assume_offset(UtcOffset::from_hms(offset_hours, 0, 0).unwrap())
+    }
+
+    /// A non-blocking writer whose buffer fills must wait for room, not drop output.
+    #[test]
+    fn write_all_waiting_keeps_every_byte_on_a_full_non_blocking_fd() {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        let data: Vec<u8> = (0..4_000_000_u32).map(|i| i.to_le_bytes()[0]).collect();
+        let (mut probe, _keep) = UnixStream::pair().unwrap();
+        probe.set_nonblocking(true).unwrap();
+        let err = probe.write_all(&data).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ErrorKind::WouldBlock,
+            "plain write_all fails here"
+        );
+
+        let (mut w, mut r) = UnixStream::pair().unwrap();
+        w.set_nonblocking(true).unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200)); // let the buffer fill
+            let mut got = Vec::new();
+            r.read_to_end(&mut got).unwrap();
+            got
+        });
+        write_all_waiting(&mut w, &data).unwrap();
+        drop(w);
+        assert!(reader.join().unwrap() == data, "output lost or changed");
     }
 
     const GOLDEN: &str = include_str!("../../tests/golden/frozen_screen.bin");

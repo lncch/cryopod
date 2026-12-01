@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nix::poll::PollFlags;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 
@@ -68,6 +69,9 @@ pub(crate) fn run(agent: Box<dyn Agent>, name: &str, args: &[String], cfg: Confi
             return 1;
         }
     };
+    // A terminal left non-blocking would fail reads and writes with EAGAIN.
+    let _ = sys::clear_nonblocking(io::stdin());
+    let _ = sys::clear_nonblocking(io::stdout());
     let raw = match sys::RawMode::enable(io::stdin()) {
         Ok(raw) => raw,
         Err(e) => {
@@ -145,6 +149,12 @@ fn spawn_input(tx: &Sender<Event>) {
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                // made non-blocking after the start: wait for input, then read again
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if sys::wait_ready(stdin.as_fd(), PollFlags::POLLIN).is_err() {
+                        break;
+                    }
+                }
                 Err(_) => break,
             }
         }

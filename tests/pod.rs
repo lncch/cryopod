@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nix::fcntl::{fcntl, FcntlArg, FdFlag};
+use nix::fcntl::{fcntl, FcntlArg, FdFlag, OFlag};
 use nix::pty::{openpty, Winsize};
 use nix::sys::signal::{kill, Signal};
 use nix::sys::termios::{tcgetattr, LocalFlags, Termios};
@@ -586,6 +586,49 @@ fn sigint_and_sigquit_leave_pod_agent_and_raw_mode() {
     pty.wait_for("still-here");
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// Sets `O_NONBLOCK` on the terminal's open file, which the pod's stdin and stdout share.
+fn set_nonblocking(fd: &OwnedFd) {
+    let fl = OFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFL).expect("F_GETFL"));
+    fcntl(fd, FcntlArg::F_SETFL(fl | OFlag::O_NONBLOCK)).expect("F_SETFL");
+}
+
+fn is_nonblocking(fd: &OwnedFd) -> bool {
+    OFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFL).expect("F_GETFL"))
+        .contains(OFlag::O_NONBLOCK)
+}
+
+/// A terminal left non-blocking (Node CLIs can do this) must not end the pod, at start or mid
+/// session: a read or write that would block waits instead (v0.2.1's poller coped too).
+#[test]
+fn pod_survives_a_non_blocking_terminal() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    set_nonblocking(&pty.slave);
+    let (mut child, agent) = start_pod(&s, &pty, &[]);
+    assert!(
+        !is_nonblocking(&pty.slave),
+        "the pod clears O_NONBLOCK at start"
+    );
+    let mut keys = pty.master.try_clone().unwrap();
+    keys.write_all(b"before-flip").unwrap();
+    pty.wait_for("before-flip");
+
+    set_nonblocking(&pty.slave);
+    for word in ["after-flip-1", "after-flip-2"] {
+        keys.write_all(word.as_bytes()).unwrap();
+        pty.wait_for(word);
+        // the reader loops back to a read that would block
+        thread::sleep(Duration::from_millis(300));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the pod exited on a non-blocking terminal"
+        );
+    }
+    assert!(kill(Pid::from_raw(agent), None).is_ok(), "the agent died");
+    kill(Pid::from_raw(agent), Signal::SIGTERM).unwrap(); // the fake agent exits 0
+    assert_eq!(wait_exit(&mut child).code(), Some(0));
 }
 
 /// `cryopod <args>` run to completion with the scratch environment; returns stdout.

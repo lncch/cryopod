@@ -2,14 +2,16 @@
 
 use std::io::{self, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
-use nix::fcntl::{fcntl, FcntlArg, FdFlag};
+use nix::errno::Errno;
+use nix::fcntl::{fcntl, FcntlArg, FdFlag, OFlag};
+use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
 use nix::sys::termios::{self, ControlFlags, InputFlags, LocalFlags, OutputFlags, SetArg, Termios};
 
 /// A terminal's size in cells and pixels.
@@ -52,6 +54,28 @@ pub(crate) fn openpty(ws: &Winsize) -> io::Result<(OwnedFd, OwnedFd)> {
         fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
     }
     Ok((pty.master, pty.slave))
+}
+
+/// Clears `O_NONBLOCK` on `fd`'s open file. A terminal shared with other programs can be left
+/// non-blocking (Node CLIs do this); the pod's reads and writes expect it to block.
+pub(crate) fn clear_nonblocking(fd: impl AsFd) -> io::Result<()> {
+    let fl = OFlag::from_bits_retain(fcntl(&fd, FcntlArg::F_GETFL)?);
+    if fl.contains(OFlag::O_NONBLOCK) {
+        fcntl(&fd, FcntlArg::F_SETFL(fl - OFlag::O_NONBLOCK))?;
+    }
+    Ok(())
+}
+
+/// Waits until `fd` is ready for `events`, or hung up or failed (the next read or write then
+/// reports it): for a read or write that said it would block.
+pub(crate) fn wait_ready(fd: BorrowedFd<'_>, events: PollFlags) -> io::Result<()> {
+    loop {
+        match poll(&mut [PollFd::new(fd, events)], PollTimeout::NONE) {
+            Ok(_) => return Ok(()),
+            Err(Errno::EINTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 /// Spawns `cmd` with `slave` as stdin, stdout, stderr and controlling terminal, in a new session.
