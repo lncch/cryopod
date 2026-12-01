@@ -127,14 +127,14 @@ Clean environment, scratch folder, no message sent.
 - kitty and WezTerm send the same APC reply as Ghostty, so the fix applies to them. Neither
   was run.
 
-# v0.3.0 (Rust)
+## v0.3.0 (Rust)
 
 Run 2026-12-01 on the owner's Mac, Rust build from branch `rust-port` (`cargo build --release`,
 1,696,336 B), Go reference `go build .` at the worktree root (v0.2.1, 10,962,338 B). Real Claude
 Code 2.1.333, scratch folder `.../scratchpad/live9`, isolated `CRYOPOD_STATE` for every pod, clean
 environment (`env -i`) for the terminal runs. Raw outputs and screenshots: `/private/tmp/claude-501/r9/`.
 
-## Mixed versions (fake agent, `tmux -L r9`, isolated state)
+### Mixed versions (fake agent, `tmux -L r9`, isolated state)
 
 Script: `/private/tmp/claude-501/r9/mixed.sh <starter> <driver> <tag>`.
 
@@ -143,16 +143,16 @@ Script: `/private/tmp/claude-501/r9/mixed.sh <starter> <driver> <tag>`.
 | Go v0.2.1 pod, Rust drives | `list`, `list --json`, `freeze 94009 --force` ("frozen, freed about 5 MB"), `thaw 94009` ("thawed"); state went awake, frozen, can freeze | PASS: FAKE_LOG shows first run sid `fed80d8b-...` and the thaw `--resume fed80d8b-...` (same sid) |
 | Rust pod, Go drives | same four commands, pod 99727 | PASS: first sid `91d8bdef-...`, thaw `--resume 91d8bdef-...` (same sid); Go `list` and `list --json` showed the Rust pod |
 
-## Footprint (`bench/footprint.sh`, 3 runs, 5 s tick)
+### Footprint (`bench/footprint.sh`, 3 runs, 5 s tick)
 
-| Binary | 20 s runs (KB) | 60 s runs (KB) | 60 s median (gated) | Size | `ps -ax \| wc -l` |
+| Binary | 20 s runs (KB) | 60 s runs (KB) | 60 s median (gated) | Size | Machine load at run time (`ps -ax \| wc -l`) |
 |---|---|---|---|---|---|
 | Rust | 2432, 2176, 2480 | 2416, 2448, 2672 | **2448 KB** (gate 3072) PASS | 1,696,336 B | 652 |
 | Go v0.2.1 | 11440, 10912, 11616 | 12352, 11680, 12080 | 12080 KB | 10,962,338 B | 678 |
 
 Rust is about 4.9 times smaller in memory per idle pod. (Go read 8.5 MB in the earlier 20 s-only bench; the 60 s steady state is higher.)
 
-## Real Claude Code, tmux (`tmux -L r9live`, 120x30)
+### Real Claude Code, tmux (`tmux -L r9live`, 120x30)
 
 Prompt: "reply with only the word: kiwi". Transcript count: python over `~/.claude/projects/*live9/<sid>.jsonl`, plain user messages.
 
@@ -165,14 +165,14 @@ Prompt: "reply with only the word: kiwi". Transcript count: python over `~/.clau
 | Unsent refusal | typed `draft`, no Enter: `66501: skipped, unsent typed text`, exit 1; after Ctrl-U the pod was `awake` | PASS |
 | Auto-freeze, `CRYOPOD_IDLE_MINUTES=1 CRYOPOD_TICK=5s` | idle counted up to 1 min, at 04:43:58 the pod read `frozen` (531 MB freed), screen showed the frozen text | PASS |
 
-## herdr detection
+### herdr detection
 
 `herdr tab create --workspace w3 --cwd <live9> --label cryopod-r9 --no-focus` gave pane `w3:pC6`
 (tab `w3:t6F`). After `cryopod run claude` there (isolated state), `herdr agent get w3:pC6` showed
 `"agent":"claude"` and `agent_session.value` `1b97547c-8c91-4028-a91e-eed534764cdd`. PASS. Only
 tab `w3:t6F` was closed (`herdr tab close w3:t6F`); `herdr tab list` then showed no `cryopod-r9`.
 
-## Terminal.app and Ghostty 1.4
+### Terminal.app and Ghostty 1.4
 
 Clean environment, real Claude, folder live9. Screenshots in `/private/tmp/claude-501/r9/shots/`.
 
@@ -184,15 +184,33 @@ Clean environment, real Claude, folder live9. Screenshots in `/private/tmp/claud
 (First Terminal attempt started in the home folder because of a bug in my script; that pod was
 ended and the run repeated in live9.)
 
-## `adopt --dry-run` on the owner's real herdr panes (dry run only)
+### `adopt --dry-run` on the owner's real herdr panes (dry run only)
 
 Verdict lines: 17 herdr panes, all `skipped`: 14 "already under a pod", 2 "the agent is busy",
 1 "Remote Control is on (a phone or browser may be attached); run /remote-control and disconnect
 first", and one plain tab "not safe now, session id unknown". Nothing was adopted. Full output:
-`/private/tmp/claude-501/r9/adopt.out`. PASS (no crash, reasons match the v0.2 wording).
+`/private/tmp/claude-501/r9/adopt.out`. PASS (no crash, wording checked by eye, not compared with the Go binary).
 
-## Cleanup
+### Cleanup
 
 Every pod ended (SIGTERM by pid or tmux kill-server), tmux servers `r9` and `r9live` killed and
 their socket files removed, herdr tab closed, Terminal.app quit (it was not running before),
 the separate Ghostty process exited with its pod; the owner's Ghostty (pid 4789) was not touched.
+
+### Not tested / limits
+
+- Every check ran once, on macOS only.
+- iTerm2, VS Code terminal, kitty, WezTerm and Linux were not run.
+- Key thaw was tested only in tmux. Terminal.app and Ghostty were tested by command thaw only.
+- Auto-freeze and the unsent-text refusal were tested only in tmux.
+- herdr was checked for detection only: no freeze or thaw under herdr.
+- Mixed-version runs used the fake agent, not real Claude.
+- In Ghostty nothing was typed, so the unsent check there only shows that the APC reply no longer blocks a freeze.
+- `wake_on_focus` was not retested in v0.3.0.
+
+### Evidence files
+
+Saved under `/private/tmp/claude-501/r9/`: `mix1.out`, `mix2.out`, `fp-rust.out`, `fp-go.out`,
+`adopt.out`, `herdr-create.json`, `shots/*.png`. The tmux and herdr command outputs (freeze, thaw,
+`ps`, `herdr agent get`, `herdr tab list`) were not saved to files; their evidence is the printed
+output recorded in this section.
