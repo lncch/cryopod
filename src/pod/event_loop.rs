@@ -617,6 +617,9 @@ impl Loop {
         self.q = None; // key thaws already put a waiting q in keys; a socket thaw drops it
         self.sinks.screen.print(CLEAR);
         let args = self.p.resume.get(1..).unwrap_or_default().to_vec();
+        // before the start: a fast agent's first output must not predate the thaw time,
+        // or the queued keys would wait the whole READY_MAX
+        let now = SystemTime::now();
         if let Err(e) = self.start(&args) {
             self.sinks.screen.print(&format!(
                 "\r\n   Could not start {}: {e}\r\n   Press any key to try again.   (q: stay closed)\r\n\r\n   ",
@@ -625,7 +628,6 @@ impl Loop {
             return Err(e);
         }
         self.unsent.reset();
-        let now = SystemTime::now();
         self.last_key = Some(now); // a thaw counts as use
         self.thaw_at = now;
         self.waking = true;

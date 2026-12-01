@@ -241,6 +241,19 @@ fn wait_exit(child: &mut Child) -> ExitStatus {
     panic!("cryopod did not exit");
 }
 
+/// The pod's id, once its pod file exists. The agent can print READY before the pod writes
+/// the file, and a command sent in that gap finds no pod.
+fn pod_id(s: &Scratch, child: &Child) -> String {
+    let id = pid_of(child).to_string();
+    let file = s.dir.join("state/pods").join(format!("{id}.json"));
+    let deadline = Instant::now() + WAIT;
+    while !file.exists() {
+        assert!(Instant::now() < deadline, "the pod file never appeared");
+        thread::sleep(Duration::from_millis(10));
+    }
+    id
+}
+
 fn pid_of(child: &Child) -> i32 {
     i32::try_from(child.id()).expect("pid fits in i32")
 }
@@ -724,7 +737,7 @@ fn arabic_title_round_trips_draws_and_aligns() {
     v["name"] = TITLE.into();
     fs::write(&sess, serde_json::to_vec(&v).unwrap()).unwrap();
 
-    let id = pid_of(&child).to_string();
+    let id = pod_id(&s, &child);
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(out.contains("frozen"), "freeze: {out}");
     assert!(
@@ -773,7 +786,7 @@ fn freeze_and_thaw_after_the_binary_is_deleted() {
     pty.wait_for("READY");
     fs::remove_file(&copy).unwrap();
 
-    let id = pid_of(&child).to_string();
+    let id = pod_id(&s, &child);
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(out.contains("frozen"), "freeze: {out}");
     pty.wait_for("Press any key to thaw");
@@ -872,7 +885,7 @@ fn keys_typed_while_a_freeze_waits_thaw_with_them() {
         .env("CRYOPOD_TERM_WAIT", "2s");
     let mut child = pty.spawn(cmd);
     pty.wait_for("READY");
-    let id = pid_of(&child).to_string();
+    let id = pod_id(&s, &child);
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(out.contains("did not exit within 2 s"), "freeze: {out}");
     pty.master
@@ -903,7 +916,7 @@ fn queued_wake_keys_flow_while_typing_continues() {
     let pty = Pty::new();
     let mut child = pty.spawn(s.cmd(&["run", "claude"]));
     pty.wait_for("READY");
-    let id = pid_of(&child).to_string();
+    let id = pod_id(&s, &child);
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(out.contains("frozen"), "freeze: {out}");
     pty.wait_for("Press any key to thaw");
@@ -937,7 +950,7 @@ fn a_slow_check_does_not_block_typing() {
         .env("CRYOPOD_TEST_GATHER_DELAY", "2s");
     let mut child = pty.spawn(cmd);
     pty.wait_for("READY");
-    let id = pid_of(&child).to_string();
+    let id = pod_id(&s, &child);
     thread::scope(|scope| {
         let check = scope.spawn(|| cli(&s, &["freeze", &id, "--dry-run"]));
         thread::sleep(Duration::from_millis(300));
@@ -989,7 +1002,7 @@ fn copilot_pod_presets_its_session_id_once() {
     );
     let uuid = first[3].clone();
     assert_eq!(uuid.len(), 36, "{first:?}");
-    let id = pid_of(&child).to_string();
+    let id = pod_id(&s, &child);
     let pod: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(s.dir.join("state/pods").join(format!("{id}.json"))).unwrap(),
     )
@@ -1054,7 +1067,7 @@ fn crush_pod_terminal_replies_are_not_a_first_key() {
         [],
     )
     .unwrap();
-    let id = pid_of(&child).to_string();
+    let id = pod_id(&s, &child);
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(
         out.contains("session id") && !out.contains("frozen"),
