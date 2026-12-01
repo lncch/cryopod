@@ -504,3 +504,42 @@ footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080
 - **Pod saves** no longer fsync (see "Pod file and socket compatibility").
 - **Footprint after these fixes** (`bench/footprint.sh target/release/cryopod`, 666 processes):
   60 s runs 2288, 2432, 2672 KB, median **2432 KB** (gate 3072); binary 1,712,880 B.
+
+## v0.3.1: fixes from an outside review (Gemini 4 Neon, 2026-12-01)
+
+All ten were in Go v0.2.1 too; each fix has a test that failed before it.
+
+- **Unsent text** (`pod/unsent.rs`). Alt+Enter (`ESC \r`, also Shift+Enter as Claude's
+  `/terminal-setup` maps it) and `\` + Enter add a line instead of counting as a send. Ctrl+U
+  clears the draft only when it is one known line; otherwise the text counts as unknown. Cursor
+  and edit keys (Ctrl+A/B/D/E/F/K/N/P/T/W/_) mark the text unknown. Esc then Enter with nothing
+  between parses like Alt+Enter and stays pending: the safe side. The table case
+  `(b"\x1b\r", false)` from Go became `true`.
+- **Wrong chat for codex, gemini, opencode** (`agents/mod.rs` `pick`). A pod that resumed by
+  position (`codex resume --last`, `gemini --resume latest` or `-r 1`, `opencode -c`) refuses to
+  freeze: it cannot know its session. A session born after the pod started is not taken when
+  another live pod of the agent in the folder started before it and does not claim a different
+  session in its pod file (`agents::rivals`). Two pods there that both have no session yet both
+  refuse until one has one.
+- **Opening a chat is use** (`pod/safety.rs` `idle_ref`). The agent run's start counts, so a
+  resumed old chat is not idle since its transcript's last write. `freeze <id>` right after a
+  start now needs `--force` or `--min-idle`, as after a thaw.
+- **Unknown flags** (`cli/freeze.rs`). `freeze` and `thaw` stop with exit 2 on any flag they do
+  not know (`--dryrun`, `--dry-run=true`), instead of taking it as a pod id.
+- **Checks off the loop** (`pod/event_loop.rs`). `check` and `freeze` requests read ps and the
+  session store on another thread, as ticks do; keys flow meanwhile and the checks see them.
+  Test hook `CRYOPOD_TEST_GATHER_DELAY`.
+- **tmux adopt** (`adopt/mod.rs`, `procs::foreground`). An agent that is not its terminal's
+  foreground group (backgrounded, or stopped with Ctrl+Z) is skipped. `capture.sh` now runs the
+  tmux stand-in on a terminal of its own, as in a real pane; the goldens are unchanged.
+- **`/loop` edited with arrows or Tab** (`Unsent::take_maybe_schedule`). A submitted line whose
+  text is unknown but starts like `/loop` or `/schedule` (`/lo` + Tab) pins the pod. A recalled
+  history line shows no text and is still not caught.
+- **Esc before a freeze** (`Unsent::reset`). Reset also returns the parser to ground, so the
+  first key after a thaw is not eaten.
+- **Wake keys while keys keep coming** (`event_loop`). Readiness is checked after every event, not
+  only after 50 ms of quiet.
+- **Keys typed while a freeze waits for a slow exit** (`event_loop` `send`). They are held, not
+  sent to the exiting agent; its exit thaws the pod with them, or they go out in order when the
+  wait lapses. The e2e test `TestSlowExitAfterTypingEndsPod` asserted the old behavior; with the
+  owner's OK it became `TestSlowExitAfterTypingThawsWithTheKeys`.

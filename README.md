@@ -72,7 +72,8 @@ Freezing every 'can freeze' pod frees about 412 MB.
 ```
 
 An awake pod shows why it must stay awake. `freeze <id>` refuses a pod used in the last 20
-minutes unless you pass `--min-idle` or `--force` (which skips only the idle and busy checks).
+minutes (opening it counts as use) unless you pass `--min-idle` or `--force` (which skips only
+the idle and busy checks).
 
 The key you press to thaw is sent to the agent once it is ready. A lone `q` on the frozen
 screen leaves it closed and prints the command to reopen the chat.
@@ -127,7 +128,9 @@ prompt again.
 | opencode | `opencode session list --format json` | `opencode <opts> -s <id>` |
 
 Claude is exact. For the others, cryopod takes the session in the pod's folder that started
-after the pod did, and refuses to freeze if two match.
+after the pod did. It refuses to freeze if two match, if another pod in the same folder may own
+that session, or if the pod resumed a session by position (`codex resume --last`,
+`gemini --resume latest`, `opencode -c`): start it with the session id instead.
 
 ## What is tested
 
