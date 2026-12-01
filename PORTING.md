@@ -470,8 +470,9 @@ footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080
 - **Linux release binaries are static.** goreleaser builds `x86_64-unknown-linux-musl` and
   `aarch64-unknown-linux-musl` with cargo-zigbuild (`file`: "statically linked"), like v0.2.1's
   static Go binaries; the gnu builds needed glibc 2.30 or newer. `sys::release_free_memory`
-  calls `malloc_trim` only on glibc, so on musl it is a no-op. `sys::utc_offset` lets
-  `localtime_r` infer `time_t` (libc deprecates naming it on musl). The CI test job still builds
+  calls `malloc_trim` only on glibc, so on musl it is a no-op. `sys::utc_offset` keeps
+  `time_t::try_from` with a musl-only `expect(deprecated)` (libc notes musl's `time_t` will change
+  width; `try_from` is right for both). The CI test job still builds
   natively (gnu) on ubuntu. Releasing needs `rustup target add x86_64-unknown-linux-musl
   aarch64-unknown-linux-musl` on the release Mac.
 - **Idle time uses the wall clock.** Key and output times are `SystemTime`; Go's `time.Since`
