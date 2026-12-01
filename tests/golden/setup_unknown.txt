@@ -8,4 +8,5 @@ alias kilo='cryopod run kilo'
 alias qwen='cryopod run qwen'
 alias kimi='cryopod run kimi'
 alias hermes='cryopod run hermes'
+alias goose='cryopod run goose'
 Or, in a POSIX shell: eval "$(cryopod alias)"
