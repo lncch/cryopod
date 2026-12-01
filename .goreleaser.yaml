@@ -12,7 +12,8 @@ builds:
     targets:
       - aarch64-apple-darwin
       - x86_64-apple-darwin
-  # Linux cross builds use cargo-zigbuild (bundled SQLite is C, zig compiles it).
+  # Linux cross builds use cargo-zigbuild (bundled SQLite is C, zig compiles it). musl targets
+  # give static binaries, as v0.2.1's were: no glibc version needed on the host.
   - id: linux
     builder: rust
     binary: cryopod
@@ -21,8 +22,8 @@ builds:
     flags:
       - --release
     targets:
-      - aarch64-unknown-linux-gnu
-      - x86_64-unknown-linux-gnu
+      - aarch64-unknown-linux-musl
+      - x86_64-unknown-linux-musl
 archives:
   - formats: [tar.gz]
     name_template: "cryopod_{{.Version}}_{{.Os}}_{{.Arch}}"
