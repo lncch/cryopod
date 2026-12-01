@@ -29,7 +29,7 @@ Run 2026-11-30, Claude Code 2.1.332, macOS. State dir `live9-state`, private tmu
 
 ### Typing lag
 
-`go test ./internal/e2e/ -run Lag -v` with the fake agent in echo mode (`FAKE_ECHO=1`):
+`go test -run Lag -v` in `tests/e2e` with the fake agent in echo mode (`FAKE_ECHO=1`):
 200 single-byte round trips, direct on a PTY and through `cryopod run`.
 
 | Run | Direct median | Through cryopod median | Overhead | Limit |
@@ -100,7 +100,7 @@ Run 2026-11-30 by the controller on macOS, with cryopod built from v2 `af1fcce`.
 
 ### Fake agent
 
-The fake agent is `internal/e2e/testdata/fakeagent`, run with isolated state.
+The fake agent is `tests/e2e/testdata/fakeagent`, run with isolated state.
 
 | Terminal | Check | Result |
 |---|---|---|

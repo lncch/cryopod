@@ -435,3 +435,20 @@ See `.superpowers/sdd/2026-12-01-cryopod-rust-port/task-7-report.md`.
 All passed on 2026-12-01 (see limits in docs/live-tests.md); details in `docs/live-tests.md`, section "v0.3.0 (Rust)". Final
 footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080 KB and
 10,962,338 B. Go and Rust pods and binaries drive each other (same sid after freeze and thaw).
+
+## Task 10: CI, release, Go removed
+
+- The Go implementation (`main.go`, `go.mod`, `go.sum`, `internal/`) is gone from main. It stays in
+  history at the `v0.2.1` tag. `tests/e2e` keeps its own `go.mod` and drives the Rust binary.
+- `tests/golden/gen_args_null.go` imports the removed Go `state` package. It only runs from a
+  `v0.2.1` checkout; the file it wrote is committed, so nothing needs regenerating.
+- CI (`.github/workflows/test.yml`, ubuntu and macOS): fmt, clippy `-D warnings`, `cargo test`,
+  release build, then the Go e2e suite against `target/release/cryopod`.
+- Release (`.goreleaser.yaml`): goreleaser's Rust builder. macOS targets use `cargo` on the macOS
+  host; linux targets use `cargo-zigbuild` (zig compiles the bundled SQLite). Archive names,
+  checksums and the brew formula are unchanged. The version comes from `Cargo.toml` (0.3.0).
+- Linux binaries link glibc dynamically (the Go ones were static). They were not run on Linux in
+  this task; only the Linux CI job runs them.
+- A snapshot archive is named after the last git tag (`0.2.1-SNAPSHOT-...`) while the binary prints
+  `cryopod 0.3.0`. A real `v0.3.0` tag makes both say 0.3.0.
+- Tagging, pushing and publishing wait for the owner.

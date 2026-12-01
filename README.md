@@ -21,6 +21,9 @@ idle. cryopod works like sleeping tabs in a browser: it stops an idle agent and 
 memory, the tab stays open, and any key brings the agent back with the same chat. Nothing is
 deleted, because every agent already saves the conversation to disk.
 
+cryopod is written in Rust. An idle pod uses 2.4 MB, against 12 MB for the Go v0.2.1 build
+(measured, [docs/live-tests.md](docs/live-tests.md)).
+
 Tested in Terminal.app, Ghostty, tmux and herdr, on macOS. Linux builds are tested in CI.
 
 ## Install

@@ -5,6 +5,8 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  CARGO_TERM_COLOR: never
 jobs:
   test:
     strategy:
@@ -13,25 +15,21 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # Go builds the fake agents and runs the e2e harness (tests/e2e has its own go.mod).
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
-      - run: go vet ./...
-      - run: go test -count=1 ./...
-  e2e-go-binary:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-      - run: go build -o "$RUNNER_TEMP/cryopod" .
-      - run: go vet ./...
-        working-directory: tests/e2e
+          go-version-file: tests/e2e/go.mod
+          cache-dependency-path: tests/e2e/go.sum
+      # rust-toolchain.toml pins the version; rustup installs it on the first cargo call.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Install lsof (plain-tabs golden)
+        if: runner.os == 'Linux'
+        run: command -v lsof >/dev/null || sudo apt-get install -y lsof
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
       - run: go test -count=1 ./...
         working-directory: tests/e2e
         env:
-          CRYOPOD_BIN: ${{ runner.temp }}/cryopod
+          CRYOPOD_BIN: ${{ github.workspace }}/target/release/cryopod

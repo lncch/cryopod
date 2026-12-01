@@ -2,7 +2,7 @@
 
 // Writes tests/fixtures/pods/args-null.json through the Go state.Save, the code path real pods use,
 // with nil slices (a running pod writes "args":[] but older or partial pods have null).
-// Run from the repo root:  go run tests/golden/gen_args_null.go tests/fixtures/pods/args-null.json
+// Needs the Go module of the v0.2.1 tag (removed from main in v0.3.0). Copy this file into a v0.2.1 checkout and run from its root:  go run tests/golden/gen_args_null.go tests/fixtures/pods/args-null.json
 package main
 
 import (

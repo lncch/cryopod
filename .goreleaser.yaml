@@ -1,13 +1,28 @@
 version: 2
 project_name: cryopod
 builds:
-  - main: .
+  # macOS builds natively with cargo (zig cannot link the macOS SDK system libraries well).
+  - id: darwin
+    builder: rust
     binary: cryopod
-    env: [CGO_ENABLED=0]
-    goos: [darwin, linux]
-    goarch: [arm64, amd64]
-    ldflags:
-      - -s -w -X github.com/lncch/cryopod/internal/cli.Version={{.Version}}
+    tool: cargo
+    command: build
+    flags:
+      - --release
+    targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+  # Linux cross builds use cargo-zigbuild (bundled SQLite is C, zig compiles it).
+  - id: linux
+    builder: rust
+    binary: cryopod
+    tool: cargo-zigbuild
+    command: zigbuild
+    flags:
+      - --release
+    targets:
+      - aarch64-unknown-linux-gnu
+      - x86_64-unknown-linux-gnu
 archives:
   - formats: [tar.gz]
     name_template: "cryopod_{{.Version}}_{{.Os}}_{{.Arch}}"
