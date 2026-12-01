@@ -194,7 +194,7 @@ No async runtime. No new `unsafe`.
   review: on macOS it is `F_FULLFSYNC`, 3.7 ms median and 13 ms under load, on the loop thread).
 - Socket: same path rules (`pods/<id>.sock`, else `$TMPDIR/cryopod-<uid>/<id>.sock` when over 100
   bytes; dir not a symlink, owned by the user, tightened to 0700), file 0600, path recorded in the
-  pod file, one JSON line each way, one connection at a time, 64 KB request cap, 10 s read deadline,
+  pod file, one JSON line each way, one connection at a time, 64 KB request cap, 10 s absolute read deadline,
   then a fresh 10 s write deadline. A failed accept pauses 50 ms and goes on.
 - `list`: skips ids <= 0 and non-numeric names, deletes files of dead PIDs (ESRCH; EPERM is alive)
   even when unparsable, skips a live PID's file that does not parse or whose `id` differs.
@@ -216,8 +216,9 @@ No async runtime. No new `unsafe`.
 
 ## Deliberate differences (Task 4)
 
-- **Read deadline is per read**, not absolute as in Go (`set_read_timeout`): a client that drips
-  bytes can hold the one-at-a-time loop longer than 10 s. Upgrade if pods ever face untrusted peers.
+- **Read deadline** is absolute per connection, as in Go: before each read the timeout is set to
+  the time left, and the read fails once it has passed (changed in the polish round; it was per
+  read, so a client dripping bytes could hold the loop).
 - **`call` connects on a helper thread** to get a connect timeout (std has none).
 - **`Server::stop` does not wait** for a request in flight, as Go's `stop` did.
 - **Env parsing** of `CRYOPOD_IDLE_MINUTES` uses Rust `f64::from_str`: Go's hex floats (`0x1p-2`) are not accepted.

@@ -240,6 +240,50 @@ fn silent_client_is_dropped_after_the_read_deadline() {
     server.stop();
 }
 
+/// The read deadline is absolute per connection, as in Go: a client that drips one byte every
+/// 300 ms is cut off at the deadline, not kept alive by each byte.
+#[test]
+fn dripping_client_is_cut_off_at_the_read_deadline() {
+    use std::io::{BufRead, BufReader, Write};
+    let d = TempDir::new();
+    let mut s = store(&d);
+    s.read_deadline = Duration::from_secs(1);
+    let id = me();
+    s.save(&Pod {
+        id,
+        ..Pod::default()
+    })
+    .expect("save");
+    let server = s.serve(id, echo).expect("serve");
+    let client = UnixStream::connect(s.socket_path(id)).expect("connect");
+    let mut drip = client.try_clone().expect("clone");
+    let start = Instant::now();
+    let dripper = std::thread::spawn(move || {
+        for _ in 0..20 {
+            if drip.write_all(b" ").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    });
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    let mut line = String::new();
+    BufReader::new(&client)
+        .read_line(&mut line)
+        .expect("a reply");
+    let took = start.elapsed();
+    assert!(line.contains("bad request"), "reply: {line:?}");
+    assert!(
+        took >= Duration::from_secs(1) && took < Duration::from_millis(1700),
+        "cut off after {took:?}, want about 1 s"
+    );
+    drop(client);
+    dripper.join().expect("dripper");
+    server.stop();
+}
+
 #[test]
 fn bad_and_oversized_requests_get_bad_request() {
     use std::io::{Read, Write};

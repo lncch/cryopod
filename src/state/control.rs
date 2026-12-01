@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -138,10 +138,11 @@ pub(super) fn run_loop(
 }
 
 fn serve_conn(c: &UnixStream, read_deadline: Duration, handle: &dyn Fn(Request) -> Reply) {
-    // shortcut: the deadline applies to each read, so a client dripping bytes can hold the
-    // loop longer than Go's absolute deadline; upgrade if a pod ever faces untrusted peers.
-    let _ = c.set_read_timeout(Some(read_deadline));
-    let rep = read_request(c).map_or_else(
+    let deadline = Deadline {
+        c,
+        until: Instant::now() + read_deadline,
+    };
+    let rep = read_request(deadline).map_or_else(
         |_| Reply {
             error: "bad request".into(),
             ..Reply::default()
@@ -156,7 +157,25 @@ fn serve_conn(c: &UnixStream, read_deadline: Duration, handle: &dyn Fn(Request) 
     }
 }
 
-fn read_request(c: &UnixStream) -> io::Result<Request> {
+/// Reads from the connection until one absolute deadline, as Go's `SetReadDeadline` did: each
+/// read gets only the time left, so a client dripping bytes cannot hold the loop.
+struct Deadline<'a> {
+    c: &'a UnixStream,
+    until: Instant,
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.c.set_read_timeout(Some(left))?;
+        self.c.read(buf)
+    }
+}
+
+fn read_request(c: Deadline<'_>) -> io::Result<Request> {
     let mut line = Vec::new();
     BufReader::new(c.take(MAX_REQUEST)).read_until(b'\n', &mut line)?;
     if line.last() != Some(&b'\n') {
