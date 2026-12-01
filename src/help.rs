@@ -255,7 +255,7 @@ fn is_flag(a: &str) -> bool {
 /// The words that are not flags or flag values.
 pub(crate) fn positionals(args: &[String], flags: &HashMap<String, Kind>) -> Vec<String> {
     let mut out = Vec::new();
-    let mut it = args.iter();
+    let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         if a == "--" {
             out.extend(it.cloned());
@@ -264,21 +264,40 @@ pub(crate) fn positionals(args: &[String], flags: &HashMap<String, Kind>) -> Vec
         if !is_flag(a) {
             out.push(a.clone());
         } else if !a.contains('=') {
-            match flags.get(flag_name(a)) {
+            match word(a, flags).0 {
                 Some(Kind::Value) => {
-                    it.next();
+                    it.next_if(|v| is_value(v, flags));
                 }
-                Some(Kind::Many) => {
-                    let mut rest = it.clone().peekable();
-                    while rest.next_if(|v| !v.starts_with('-')).is_some() {
-                        it.next();
-                    }
-                }
+                Some(Kind::Many) => while it.next_if(|v| !v.starts_with('-')).is_some() {},
                 _ => {}
             }
         }
     }
     out
+}
+
+/// The kind of flag word `a` and the flag names it holds: a known flag, or a cluster of short
+/// flags (`-yc`, `-mopus`, `-ym`). A cluster takes a separate value like its last letter when
+/// nothing is attached after that letter (`-ym k2`); with an attached value it takes none.
+fn word(a: &str, flags: &HashMap<String, Kind>) -> (Option<Kind>, Vec<String>) {
+    let name = flag_name(a);
+    if flags.contains_key(name) || name.starts_with("--") || name.len() <= 2 {
+        return (flags.get(name).copied(), vec![name.to_owned()]);
+    }
+    let names = cluster(name, flags);
+    let attached = name.chars().count() - 1 > names.len();
+    let kind = names
+        .last()
+        .filter(|_| !attached)
+        .and_then(|n| flags.get(n))
+        .copied();
+    (kind, names)
+}
+
+/// After a flag that takes a value, the next word is that value unless it is itself a known
+/// flag of the agent (a prompt like "-- fix bug", or a literal `--`, is a value).
+fn is_value(v: &str, flags: &HashMap<String, Kind>) -> bool {
+    !flags.contains_key(flag_name(v))
 }
 
 /// The flags to start the agent with again: drops the flags in `drop` and the first prompt.
@@ -302,27 +321,17 @@ pub(crate) fn clean(
             }
             continue;
         }
-        let name = flag_name(a);
-        // `-rlatest`, `-yc`: an attached value or bundled switches; one holding a dropped
-        // letter goes as a whole
-        if !flags.contains_key(name) && !name.starts_with("--") && name.len() > 2 {
-            if !cluster(name, flags)
-                .iter()
-                .any(|n| drop.contains(n.as_str()))
-            {
-                out.push(a.clone());
-            }
-            continue;
-        }
-        let dropped = drop.contains(name);
+        // A cluster (`-rlatest`, `-yc`, `-vq`) holding a dropped letter goes as a whole.
+        let (kind, names) = word(a, flags);
+        let dropped = names.iter().any(|n| drop.contains(n.as_str()));
         let mut take = vec![a.clone()];
         if !a.contains('=') {
-            match flags.get(name) {
-                // a dropped flag given no value must not take the next flag with it
-                Some(Kind::Value | Kind::Optional) if dropped => {
-                    it.next_if(|v| !v.starts_with('-'));
+            match kind {
+                Some(Kind::Value) => take.extend(it.next_if(|v| is_value(v, flags)).cloned()),
+                // a kept flag whose value is optional never takes the next word: it may be a prompt
+                Some(Kind::Optional) if dropped => {
+                    it.next_if(|v| is_value(v, flags));
                 }
-                Some(Kind::Value) => take.extend(it.next().cloned()),
                 Some(Kind::Many) => {
                     while let Some(v) = it.next_if(|v| !v.starts_with('-')) {
                         take.push(v.clone());
