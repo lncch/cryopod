@@ -1168,16 +1168,21 @@ fn pick_refuses_an_unnamed_resume() {
 #[test]
 fn unnamed_resumes_are_recognized() {
     const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";
-    assert!(codex().resumes_unnamed(&strings(&["resume", "--last"])));
-    assert!(codex().resumes_unnamed(&strings(&["resume"])));
-    assert!(!codex().resumes_unnamed(&strings(&["resume", "019a-id"])));
-    assert!(!codex().resumes_unnamed(&strings(&[])));
-    assert!(gemini().resumes_unnamed(&strings(&["--resume", "latest"])));
-    assert!(gemini().resumes_unnamed(&strings(&["-r", "1"])));
-    assert!(gemini().resumes_unnamed(&strings(&["--resume=latest"])));
-    assert!(gemini().resumes_unnamed(&strings(&["--session-file", "x.json"])));
-    assert!(!gemini().resumes_unnamed(&strings(&["--resume", UUID])));
-    assert!(!gemini().resumes_unnamed(&strings(&[])));
+    // preset help: never run a real agent's --help or write its cache
+    let mut codex = codex();
+    codex.0.set_help(CODEX_HELP, "codex");
+    let mut gemini = gemini();
+    gemini.0.set_help(GEMINI_HELP, "gemini");
+    assert!(codex.resumes_unnamed(&strings(&["resume", "--last"])));
+    assert!(codex.resumes_unnamed(&strings(&["resume"])));
+    assert!(!codex.resumes_unnamed(&strings(&["resume", "019a-id"])));
+    assert!(!codex.resumes_unnamed(&strings(&[])));
+    assert!(gemini.resumes_unnamed(&strings(&["--resume", "latest"])));
+    assert!(gemini.resumes_unnamed(&strings(&["-r", "1"])));
+    assert!(gemini.resumes_unnamed(&strings(&["--resume=latest"])));
+    assert!(gemini.resumes_unnamed(&strings(&["--session-file", "x.json"])));
+    assert!(!gemini.resumes_unnamed(&strings(&["--resume", UUID])));
+    assert!(!gemini.resumes_unnamed(&strings(&[])));
     let o = OpenCode::new(Path::new("opencode"), Path::new(""));
     assert!(o.resumes_unnamed(&strings(&["-c"])));
     assert!(o.resumes_unnamed(&strings(&["--continue"])));
