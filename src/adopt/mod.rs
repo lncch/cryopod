@@ -134,6 +134,8 @@ pub(crate) enum Verify {
 
 type InMuxOrAgent = Box<dyn Fn(&Table, i32) -> bool>;
 
+type IsForeground = Box<dyn Fn(i32) -> io::Result<bool>>;
+
 type FindInfo = Box<dyn Fn(&dyn Agent, &PodView) -> Result<Option<Info>, FindError>>;
 
 /// The adopt machinery with its outside world in fields, so tests can swap the session store,
@@ -147,6 +149,8 @@ pub(crate) struct Adopter {
     cryopod_cmd: Box<dyn Fn() -> String>,
     /// Whether pid sits under a tmux/herdr server (a pane) or under another agent (a subagent).
     in_mux_or_agent: InMuxOrAgent,
+    /// Whether pid is its terminal's foreground program (tmux panes are checked with it).
+    is_foreground: IsForeground,
     exit_wait: Duration,
 }
 
@@ -158,6 +162,7 @@ impl Adopter {
             find_info: Box::new(|a, v| a.find(v)),
             cryopod_cmd: Box::new(|| abs_cryopod(None)),
             in_mux_or_agent: Box::new(in_mux_or_agent),
+            is_foreground: Box::new(procs::foreground),
             exit_wait: EXIT_WAIT,
         }
     }
@@ -250,6 +255,27 @@ impl Adopter {
         Ok(out)
     }
 
+    /// Skips that depend only on where the agent runs: under a pod, in this very session, or
+    /// not in front in its tmux pane.
+    fn where_skip(&self, mux: Mux, pane: &Pane, table: &Table, me: &HashSet<i32>) -> Option<Skip> {
+        match under_pod(table, pane.pid) {
+            Ok(true) => return Some(Skip::UnderPod),
+            Err(_) => return Some(Skip::other("cannot tell if it is under a pod")),
+            Ok(false) => {}
+        }
+        if me.contains(&pane.pid) {
+            return Some(Skip::other("this is the session running cryopod"));
+        }
+        // herdr lists only foreground processes; a tmux pane may hold a backgrounded or stopped
+        // agent, and the typed command would land in whatever runs in front.
+        if mux == Mux::Tmux && !matches!((self.is_foreground)(pane.pid), Ok(true)) {
+            return Some(Skip::other(
+                "not the pane's foreground program (it may be in the background or stopped)",
+            ));
+        }
+        None
+    }
+
     fn evaluate(&self, mux: Mux, pane: &Pane, table: &Table, me: &HashSet<i32>) -> Candidate {
         let mut cand = Candidate {
             mux,
@@ -261,13 +287,8 @@ impl Adopter {
             skip: None,
             command: String::new(),
         };
-        match under_pod(table, pane.pid) {
-            Ok(true) => return cand.skipped(Skip::UnderPod),
-            Err(_) => return cand.skipped(Skip::other("cannot tell if it is under a pod")),
-            Ok(false) => {}
-        }
-        if me.contains(&pane.pid) {
-            return cand.skipped(Skip::other("this is the session running cryopod"));
+        if let Some(skip) = self.where_skip(mux, pane, table, me) {
+            return cand.skipped(skip);
         }
         let Some(adapter) = self
             .resolve(&pane.name)
@@ -282,8 +303,15 @@ impl Adopter {
             cwd: pane.cwd.clone(),
             started: procs::start_time(table, pane.pid).unwrap_or(UNIX_EPOCH),
             recorded: adapter.recorded_id(&args),
-            args: args.clone(),
             home: None,
+            rivals: agents::rivals(
+                &state::list().unwrap_or_default(),
+                adapter.name(),
+                &pane.cwd,
+                0,
+            ),
+            unknown_resume: adapter.resumes_unnamed(&args),
+            args: args.clone(),
         };
         let info = match (self.find_info)(&*adapter, &view) {
             Err(e @ FindError::Ambiguous(_)) => {

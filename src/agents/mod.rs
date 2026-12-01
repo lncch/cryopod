@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use crate::help::{self, Help};
+use crate::state::Pod;
 
 /// What an adapter may know about the pod.
 #[derive(Clone, Debug)]
@@ -32,6 +33,37 @@ pub(crate) struct PodView {
     pub(crate) recorded: Option<String>,
     /// Overrides the agent's home folder.
     pub(crate) home: Option<PathBuf>,
+    /// Other live pods of this agent in this folder: a new session there may be theirs.
+    pub(crate) rivals: Vec<Rival>,
+    /// The agent was told to resume a session by position (`--last`, `latest`, `-c`).
+    pub(crate) unknown_resume: bool,
+}
+
+/// The other pods of `agent` in `cwd` among `pods` (pod `me` left out). Claude's session id is
+/// exact, so its pods need none.
+pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32) -> Vec<Rival> {
+    if agent == "claude" {
+        return Vec::new();
+    }
+    pods.iter()
+        .filter(|o| o.id != me && o.agent == agent && o.cwd == cwd)
+        .map(|o| Rival {
+            id: o.id,
+            // unknown start: it may predate any session
+            started: o.started.map_or(UNIX_EPOCH, SystemTime::from),
+            sid: o.sid.clone(),
+        })
+        .collect()
+}
+
+/// Another live pod of the same agent in the same folder, as its pod file shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Rival {
+    pub(crate) id: i32,
+    /// When its agent run started.
+    pub(crate) started: SystemTime,
+    /// The session it already identified as its own; empty when not yet known.
+    pub(crate) sid: String,
 }
 
 impl PodView {
@@ -108,6 +140,12 @@ pub(crate) trait Agent: Send + Sync {
     /// The session id the agent was told to resume.
     fn recorded_id(&self, _args: &[String]) -> Option<String> {
         None
+    }
+
+    /// Whether `args` resume a session without naming it (`codex resume --last`), so the pod
+    /// cannot tell which session it holds.
+    fn resumes_unnamed(&self, _args: &[String]) -> bool {
+        false
     }
 
     /// `Ok(None)`: nothing found (no store, no binary, no match).
@@ -226,19 +264,29 @@ impl Base {
 /// Takes the one session born after the pod started; with several it refuses to guess.
 /// A pod with a recorded session id keeps that one: a fresh session with another id may be a
 /// second pod's chat in the same folder, so this refuses rather than resume the wrong chat.
+/// Without a recorded id, a fresh session is this pod's only when no other pod in the folder
+/// (a rival) could own it: one that started before the session was born and does not claim a
+/// different session. A resume by position (`--last`) names no session, so it refuses too.
 fn pick<T>(
     mut fresh: Vec<T>,
     recorded: Option<T>,
-    recorded_id: &str,
+    pod: &PodView,
     id: impl Fn(&T) -> &str,
+    born: impl Fn(&T) -> Option<SystemTime>,
     what: &str,
 ) -> Result<Option<T>, FindError> {
+    if pod.unknown_resume {
+        return Err(FindError::Ambiguous(format!(
+            "this pod resumed a {what} session without its id (like --last, latest or -c), so cryopod cannot tell which one it is; start it with the session id to freeze it"
+        )));
+    }
     if fresh.len() > 1 {
         return Err(FindError::Ambiguous(format!(
             "{} {what} sessions started in this folder since this pod started; cryopod will not guess which one is this pod's",
             fresh.len()
         )));
     }
+    let recorded_id = pod.recorded_id();
     if !recorded_id.is_empty() {
         if let Some(f) = fresh.first().filter(|f| id(f) != recorded_id) {
             return Err(FindError::Ambiguous(format!(
@@ -248,7 +296,22 @@ fn pick<T>(
         }
         return Ok(recorded);
     }
-    Ok(fresh.pop())
+    let Some(f) = fresh.pop() else {
+        return Ok(None);
+    };
+    let b = born(&f);
+    let owner = pod
+        .rivals
+        .iter()
+        .find(|r| (r.sid.is_empty() || r.sid == id(&f)) && b.is_none_or(|b| r.started <= b));
+    if let Some(r) = owner {
+        return Err(FindError::Ambiguous(format!(
+            "{what} session {} may belong to pod {} in this folder; cryopod will not guess",
+            id(&f),
+            r.id
+        )));
+    }
+    Ok(Some(f))
 }
 
 /// Go's `encoding/json` leaves the zero value for an explicit `null`; serde's `default` does not.

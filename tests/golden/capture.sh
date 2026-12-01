@@ -87,14 +87,36 @@ stand() {
     detach env FAKE_LOG=/dev/null FAKE_STATUS=$2 sh -c 'exec "$1" --resume "$2" <"$3"' sh "$W/standin/claude" "$1" "$f"
   fi
 }
-P1=$(stand S1 idle direct); P2=$(stand S2 busy direct); P3=$(stand S3 idle direct); TP=$(stand S4 idle sh)
+# stand_pty <session id>: like stand ... sh, but on a terminal of its own, as in a real tmux pane:
+# adopt only takes a pane's foreground program. Prints the pid of the python process holding the
+# terminal; under it runs sh, and under sh the agent.
+stand_pty() {
+  detach env FAKE_LOG=/dev/null FAKE_STATUS=idle python3 -I -c '
+import os, sys
+pid, fd = os.forkpty()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+while True:
+    try:
+        if not os.read(fd, 4096):
+            break
+    except OSError:
+        break
+os.waitpid(pid, 0)
+' sh -c '"$1" --resume "$2"; true' sh "$W/standin/claude" "$1"
+}
+P1=$(stand S1 idle direct); P2=$(stand S2 busy direct); P3=$(stand S3 idle direct); TP=$(stand_pty S4)
 P5=$(cd "$W/work" && stand S5 idle direct) # in no pane: shows up under "Plain terminal tabs"
 PIDS+=("$P1" "$P2" "$P3" "$TP" "$P5")
-# the agent under the tmux pane's shell: wait for it explicitly
+# the agent under the tmux pane's shell (python, then sh, then the agent): wait for it explicitly
 P4=
-for _ in $(seq 100); do P4=$(pgrep -P "$TP" | head -1 || true); [ -n "$P4" ] && break; sleep 0.1; done
+for _ in $(seq 100); do
+  TSH=$(pgrep -P "$TP" | head -1 || true)
+  [ -n "$TSH" ] && P4=$(pgrep -P "$TSH" | head -1 || true)
+  [ -n "$P4" ] && break; sleep 0.1
+done
 [ -n "$P4" ] || die "the agent under the tmux shell did not start"
-PIDS+=("$P4")
+PIDS+=("$TSH" "$P4")
 for pid in "$P1" "$P2" "$P3" "$P4" "$P5"; do
   ok=
   for _ in $(seq 100); do [ -e "$W/claude/sessions/$pid.json" ] && ok=1 && break; sleep 0.1; done

@@ -91,6 +91,8 @@ fn write(path: impl AsRef<Path>, body: &str) {
 
 fn pod(home: Option<&Path>) -> PodView {
     PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         child: 0,
         child_tree: Vec::new(),
         cwd: "/w".to_owned(),
@@ -120,6 +122,8 @@ fn claude_reads_its_pid_file() {
     );
     write(home.path().join("projects/x/s-1.jsonl"), "");
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         child: 4242,
         ..pod(Some(home.path()))
     };
@@ -139,6 +143,8 @@ fn claude_idle_and_empty_transcript() {
     let info = find(
         &claude(),
         &PodView {
+            rivals: Vec::new(),
+            unknown_resume: false,
             child: 7,
             ..pod(Some(home.path()))
         },
@@ -163,6 +169,8 @@ fn claude_remote_control_pins() {
     let on = find(
         &c,
         &PodView {
+            rivals: Vec::new(),
+            unknown_resume: false,
             child: 5,
             ..pod(Some(home.path()))
         },
@@ -171,6 +179,8 @@ fn claude_remote_control_pins() {
     let off = find(
         &c,
         &PodView {
+            rivals: Vec::new(),
+            unknown_resume: false,
             child: 6,
             ..pod(Some(home.path()))
         },
@@ -193,6 +203,8 @@ fn claude_finds_child_in_tree() {
         &json!({"pid": 9, "sessionId": "s-3"}).to_string(),
     );
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         child: 5,
         child_tree: vec![8, 9],
         ..pod(Some(home.path()))
@@ -210,6 +222,8 @@ fn claude_missing_status_is_unknown() {
     let info = find(
         &claude(),
         &PodView {
+            rivals: Vec::new(),
+            unknown_resume: false,
             child: 3,
             ..pod(Some(home.path()))
         },
@@ -228,6 +242,8 @@ fn claude_pid_files_do_not_leak() {
         &json!({"pid": 9, "sessionId": "s-9"}).to_string(),
     );
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         child: 5,
         child_tree: vec![8, 9],
         ..pod(Some(home.path()))
@@ -251,6 +267,8 @@ fn claude_no_pid_file_or_no_session_id_is_none() {
         assert!(find(
             &claude(),
             &PodView {
+                rivals: Vec::new(),
+                unknown_resume: false,
                 child,
                 ..pod(Some(home.path()))
             }
@@ -269,6 +287,8 @@ fn claude_without_a_transcript_uses_updated_at() {
     let info = find(
         &claude(),
         &PodView {
+            rivals: Vec::new(),
+            unknown_resume: false,
             child: 4,
             ..pod(Some(home.path()))
         },
@@ -395,6 +415,8 @@ fn codex_falls_back_to_recorded_id() {
     let ms = now_ms();
     let home = codex_db(&[row("old", "/w", ms - 9_000_000, ms, "cli", "x", "")]);
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         recorded: Some("old".to_owned()),
         ..pod(Some(home.path()))
     };
@@ -412,6 +434,8 @@ fn recorded_pod_refuses_another_fresh_session() {
         row("B", "/w", ms + 1000, ms + 1000, "cli", "", ""),
     ]);
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         recorded: Some("A".to_owned()),
         ..pod(Some(home.path()))
     };
@@ -439,6 +463,8 @@ fn recorded_pod_refuses_another_fresh_session() {
         now() + Duration::from_secs(1),
     );
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         recorded: Some("g-a".to_owned()),
         ..pod(Some(ghome.path()))
     };
@@ -452,6 +478,8 @@ fn recorded_pod_refuses_another_fresh_session() {
         json!({"id": "ses_b", "created": ms + 500, "updated": ms + 900}),
     ]);
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         cwd: dir.path().to_str().unwrap().to_owned(),
         recorded: Some("ses_a".to_owned()),
         ..pod(None)
@@ -634,6 +662,8 @@ fn gemini_ignores_old_session_and_falls_back_to_recorded() {
     );
     assert!(find(&gemini(), &pod(Some(home2.path()))).is_none());
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         recorded: Some("g-old".to_owned()),
         ..pod(Some(home2.path()))
     };
@@ -734,6 +764,8 @@ fn fake_opencode(rows: &[Value]) -> (OpenCode, TempDir) {
 
 fn oc_pod(dir: &TempDir) -> PodView {
     PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         cwd: dir.path().to_str().unwrap().to_owned(),
         ..pod(None)
     }
@@ -779,6 +811,8 @@ fn opencode_ignores_old_session_in_same_folder() {
         fake_opencode(&[json!({"id": "ses_old", "created": ms - 999_999, "updated": ms})]);
     assert!(find(&a, &oc_pod(&dir)).is_none());
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         recorded: Some("ses_old".to_owned()),
         ..oc_pod(&dir)
     };
@@ -812,6 +846,8 @@ fn opencode_project_argument_names_the_folder_and_the_env_overrides_the_binary()
     let deep = dir.path().join("a/b");
     fs::create_dir_all(&deep).unwrap();
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         args: strings(&["../x/../../proj/."]),
         cwd: deep.to_str().unwrap().to_owned(),
         ..pod(None)
@@ -819,6 +855,8 @@ fn opencode_project_argument_names_the_folder_and_the_env_overrides_the_binary()
     assert_eq!(find(&a, &p).unwrap().sid, "ses_p");
     let abs = format!("{}/proj", dir.path().display());
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         args: vec![abs.clone()],
         ..oc_pod(&dir)
     };
@@ -829,6 +867,8 @@ fn opencode_project_argument_names_the_folder_and_the_env_overrides_the_binary()
     let found = find(
         &missing,
         &PodView {
+            rivals: Vec::new(),
+            unknown_resume: false,
             args: vec![abs],
             ..oc_pod(&dir)
         },
@@ -1038,25 +1078,114 @@ fn pick_recorded_that_is_fresh() {
     fn by(v: &String) -> &str {
         v
     }
+    let none = |_: &String| None;
     let s = |t: &str| t.to_owned();
+    let mut rec = pod(None);
+    rec.recorded = Some("A".into());
+    let plain = pod(None);
     assert_eq!(
-        pick(vec![s("A")], Some(s("A")), "A", by, "x").unwrap(),
+        pick(vec![s("A")], Some(s("A")), &rec, by, none, "x").unwrap(),
         Some(s("A"))
     );
     assert!(matches!(
-        pick(vec![s("B")], Some(s("A")), "A", by, "x"),
+        pick(vec![s("B")], Some(s("A")), &rec, by, none, "x"),
         Err(FindError::Ambiguous(_))
     ));
-    assert_eq!(pick(vec![s("B")], None, "", by, "x").unwrap(), Some(s("B")));
     assert_eq!(
-        pick(Vec::new(), Some(s("A")), "A", by, "x").unwrap(),
+        pick(vec![s("B")], None, &plain, by, none, "x").unwrap(),
+        Some(s("B"))
+    );
+    assert_eq!(
+        pick(Vec::new(), Some(s("A")), &rec, by, none, "x").unwrap(),
         Some(s("A"))
     );
-    assert_eq!(pick(Vec::new(), None, "", by, "x").unwrap(), None);
+    assert_eq!(pick(Vec::new(), None, &plain, by, none, "x").unwrap(), None);
     assert!(matches!(
-        pick(vec![s("B"), s("C")], None, "", by, "x"),
+        pick(vec![s("B"), s("C")], None, &plain, by, none, "x"),
         Err(FindError::Ambiguous(_))
     ));
+}
+
+/// A session born after this pod started may be another pod's in the same folder: it is this
+/// pod's only when every other pod there that started before it claims a different session.
+#[test]
+fn pick_refuses_a_session_another_pod_may_own() {
+    fn by(v: &(String, SystemTime)) -> &str {
+        &v.0
+    }
+    let born = |v: &(String, SystemTime)| Some(v.1);
+    let t = now();
+    let min = Duration::from_secs(60);
+    let s = (String::from("S"), t);
+    let rival = |id, started, sid: &str| Rival {
+        id,
+        started,
+        sid: sid.to_owned(),
+    };
+    let mut p = pod(None);
+    p.rivals = vec![rival(7, t - min, "")];
+    assert!(
+        matches!(
+            pick(vec![s.clone()], None, &p, by, born, "x"),
+            Err(FindError::Ambiguous(_))
+        ),
+        "a pod with no session yet may own it"
+    );
+    p.rivals = vec![rival(7, t - min, "S")];
+    assert!(
+        matches!(
+            pick(vec![s.clone()], None, &p, by, born, "x"),
+            Err(FindError::Ambiguous(_))
+        ),
+        "a pod that claims it owns it"
+    );
+    p.rivals = vec![rival(7, t - min, "R"), rival(8, t + min, "")];
+    assert_eq!(
+        pick(vec![s.clone()], None, &p, by, born, "x").unwrap(),
+        Some(s),
+        "a pod with another session, or started after it, does not"
+    );
+}
+
+/// A resume by position (`--last`, `latest`, `-c`) names no session: the pod cannot know it.
+#[test]
+fn pick_refuses_an_unnamed_resume() {
+    let mut p = pod(None);
+    p.unknown_resume = true;
+    assert!(matches!(
+        pick(
+            Vec::<String>::new(),
+            None,
+            &p,
+            String::as_str,
+            |_| None,
+            "x"
+        ),
+        Err(FindError::Ambiguous(_))
+    ));
+}
+
+#[test]
+fn unnamed_resumes_are_recognized() {
+    const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";
+    assert!(codex().resumes_unnamed(&strings(&["resume", "--last"])));
+    assert!(codex().resumes_unnamed(&strings(&["resume"])));
+    assert!(!codex().resumes_unnamed(&strings(&["resume", "019a-id"])));
+    assert!(!codex().resumes_unnamed(&strings(&[])));
+    assert!(gemini().resumes_unnamed(&strings(&["--resume", "latest"])));
+    assert!(gemini().resumes_unnamed(&strings(&["-r", "1"])));
+    assert!(gemini().resumes_unnamed(&strings(&["--resume=latest"])));
+    assert!(gemini().resumes_unnamed(&strings(&["--session-file", "x.json"])));
+    assert!(!gemini().resumes_unnamed(&strings(&["--resume", UUID])));
+    assert!(!gemini().resumes_unnamed(&strings(&[])));
+    let o = OpenCode::new(Path::new("opencode"), Path::new(""));
+    assert!(o.resumes_unnamed(&strings(&["-c"])));
+    assert!(o.resumes_unnamed(&strings(&["--continue"])));
+    assert!(!o.resumes_unnamed(&strings(&["-s", "ses_1"])));
+    assert!(
+        !claude().resumes_unnamed(&strings(&["-c"])),
+        "claude's id is exact"
+    );
 }
 
 #[test]
@@ -1118,6 +1247,8 @@ fn claude_null_fields_read_as_zero_values() {
     let info = find(
         &claude(),
         &PodView {
+            rivals: Vec::new(),
+            unknown_resume: false,
             child: 4,
             ..pod(Some(home.path()))
         },
@@ -1144,6 +1275,8 @@ fn gemini_null_fields_read_as_zero_values() {
     );
     assert_eq!(find(&gemini(), &pod(Some(home.path()))).unwrap().sid, "g-a");
     let p = PodView {
+        rivals: Vec::new(),
+        unknown_resume: false,
         recorded: Some("g-b".to_owned()),
         ..pod(Some(home.path()))
     };

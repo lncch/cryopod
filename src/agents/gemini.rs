@@ -120,6 +120,15 @@ impl Agent for Gemini {
         None
     }
 
+    /// `--resume latest`, `-r 1` or `--session-file` name no session id.
+    fn resumes_unnamed(&self, args: &[String]) -> bool {
+        let resumes = args.iter().any(|a| {
+            let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
+            matches!(name, "-r" | "--resume" | "--session-file")
+        });
+        resumes && self.recorded_id(args).is_none()
+    }
+
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {
         let Some(home) = self.0.home_of(pod) else {
             return Ok(None);
@@ -166,7 +175,7 @@ impl Agent for Gemini {
             .then(|| all.iter().find(|s| s.sid == recorded).cloned())
             .flatten();
         Ok(
-            pick(fresh, rec, recorded, |s| &s.sid, "gemini")?.map(|s| Info {
+            pick(fresh, rec, pod, |s| &s.sid, |s| s.start, "gemini")?.map(|s| Info {
                 sid: s.sid,
                 active: Some(s.active),
                 ..Info::default()

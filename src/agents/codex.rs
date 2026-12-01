@@ -125,6 +125,12 @@ impl Agent for Codex {
         }
     }
 
+    /// `codex resume --last` (or the picker, `codex resume`) names no session.
+    fn resumes_unnamed(&self, args: &[String]) -> bool {
+        let pos = help::positionals(args, &self.0.help(&[]).flags);
+        matches!(pos.as_slice(), [cmd] if cmd == "resume")
+    }
+
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {
         let Some(home) = self.0.home_of(pod) else {
             return Ok(None);
@@ -153,7 +159,15 @@ impl Agent for Codex {
                 rec = Some(r);
             }
         }
-        let Some(r) = pick(fresh, rec, recorded, |t| t.str("id"), "codex")? else {
+        let Some(r) = pick(
+            fresh,
+            rec,
+            pod,
+            |t| t.str("id"),
+            |t| Some(from_unix_ms(t.ms("created_at"))),
+            "codex",
+        )?
+        else {
             return Ok(None);
         };
         let title = match r.str("title") {

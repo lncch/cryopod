@@ -175,6 +175,8 @@ impl Env {
                 cryopod_cmd: Box::new(|| "/opt/cryopod".to_owned()),
                 // the runner itself may sit under herdr and claude
                 in_mux_or_agent: Box::new(|_, _| true),
+                // stand-ins have no terminal; the foreground test sets its own answer
+                is_foreground: Box::new(|_| Ok(true)),
                 exit_wait: Duration::from_secs(20),
             },
             dir,
@@ -541,6 +543,31 @@ fn tmux_apply() {
         e.log(),
         format!("send-keys -t %3 -l  {want}\nsend-keys -t %3 Enter\n")
     );
+}
+
+/// In tmux, an agent that is not the pane's foreground program (backgrounded with `&`, or
+/// stopped with Ctrl+Z) is skipped: the typed command would land in whatever runs in front.
+#[test]
+fn tmux_skips_an_agent_not_in_the_foreground() {
+    let mut e = Env::new();
+    let (root, pid) = e.agent_in_shell(&[]);
+    e.file("tmux_panes", &format!("%3 {root} /w\n"));
+    e.file("screen_%3", "❯ \n");
+    e.ad.find_info = info_for(HashMap::from([(pid, idle("S2"))]));
+    e.ad.is_foreground = Box::new(|_| Ok(false));
+    let cs: Vec<Candidate> = e
+        .find()
+        .into_iter()
+        .filter(|c| c.mux == Mux::Tmux)
+        .collect();
+    assert_eq!(cs.len(), 1, "{cs:?}");
+    assert_eq!(
+        skip(&cs[0]),
+        "not the pane's foreground program (it may be in the background or stopped)"
+    );
+    assert!(e.ad.apply(&cs[0]).is_err());
+    assert!(alive(pid), "a skipped agent got stopped");
+    assert_eq!(e.log(), "", "a skipped pane got typed into");
 }
 
 #[test]

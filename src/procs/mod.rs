@@ -88,6 +88,22 @@ pub(crate) fn exec_path(pid: i32) -> io::Result<PathBuf> {
     argv::read_exec_path(pid)
 }
 
+/// Whether `pid` belongs to its terminal's foreground process group (`ps` pgid = tpgid).
+/// A process with no terminal shows tpgid 0 or -1, so it is never the foreground.
+pub(crate) fn foreground(pid: i32) -> io::Result<bool> {
+    let out = Command::new("ps")
+        .args(["-o", "pgid=,tpgid=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut nums = text.split_whitespace().map(str::parse::<i64>);
+    match (nums.next(), nums.next()) {
+        (Some(Ok(group)), Some(Ok(front))) => Ok(front > 0 && group == front),
+        _ => Err(io::Error::other(format!("ps: no process {pid}"))),
+    }
+}
+
 /// Now minus the process's elapsed time; `None` if `pid` is unknown.
 pub(crate) fn start_time(table: &Table, pid: i32) -> Option<SystemTime> {
     SystemTime::now().checked_sub(table.get(pid)?.elapsed)
@@ -223,6 +239,30 @@ mod tests {
         let tb = snapshot().unwrap();
         let p = tb.get(me()).expect("self missing");
         assert_eq!(p.ppid, parent());
+    }
+
+    /// A process that runs its terminal's foreground group is the foreground program; one in a
+    /// group of its own (backgrounded, or with no terminal) is not.
+    #[test]
+    fn foreground_tells_the_terminal_owner_from_a_background_process() {
+        let (_master, slave) = crate::sys::openpty(&crate::sys::Winsize {
+            rows: 24,
+            cols: 80,
+            ..crate::sys::Winsize::default()
+        })
+        .unwrap();
+        let mut owner = crate::sys::spawn_on_pty(Command::new("sleep").arg("30"), &slave).unwrap();
+        let bg = Group::start(Command::new("sleep").arg("30"));
+        sleep(Duration::from_millis(300));
+        let pid = i32::try_from(owner.id()).unwrap();
+        let fg = foreground(pid);
+        let _ = owner.kill();
+        let _ = owner.wait();
+        assert!(fg.unwrap(), "the session leader on its own pty");
+        assert!(
+            !foreground(bg.pid()).unwrap(),
+            "a process group with no terminal"
+        );
     }
 
     /// The pod's table keeps every row's numbers (tree, memory, ancestors) but text only for

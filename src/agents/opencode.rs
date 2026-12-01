@@ -99,6 +99,11 @@ impl Agent for OpenCode {
         None
     }
 
+    /// `-c` / `--continue` takes the last session, by position.
+    fn resumes_unnamed(&self, args: &[String]) -> bool {
+        args.iter().any(|a| a == "-c" || a == "--continue")
+    }
+
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {
         let bin = env::var_os("CRYOPOD_OPENCODE_BIN")
             .filter(|v| !v.is_empty())
@@ -134,14 +139,20 @@ impl Agent for OpenCode {
         let rec = (!recorded.is_empty())
             .then(|| rows.iter().find(|s| s.id == recorded).cloned())
             .flatten();
-        Ok(
-            pick(fresh, rec, recorded, |s| &s.id, "opencode")?.map(|s| Info {
-                active: from_unix_ms_f64(s.updated).or(Some(SystemTime::UNIX_EPOCH)),
-                sid: s.id,
-                title: s.title,
-                ..Info::default()
-            }),
-        )
+        Ok(pick(
+            fresh,
+            rec,
+            pod,
+            |s| &s.id,
+            |s| from_unix_ms_f64(s.created),
+            "opencode",
+        )?
+        .map(|s| Info {
+            active: from_unix_ms_f64(s.updated).or(Some(SystemTime::UNIX_EPOCH)),
+            sid: s.id,
+            title: s.title,
+            ..Info::default()
+        }))
     }
 
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String> {
