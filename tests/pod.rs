@@ -501,10 +501,13 @@ fn panic_pod(s: &Scratch, pty: &Pty, when: &PanicWhen) -> (i32, String) {
     let agent = logged(&s.first_log_line(), "pid");
     let id = pid_of(&child);
     assert!(!is_cooked(&pty.termios()), "the pod holds the terminal raw");
-    assert!(
-        s.dir.join(format!("state/pods/{id}.json")).exists(),
-        "no pod file"
-    );
+    // The pod saves its file just after it starts the agent, so READY can come first.
+    let pod_file = s.dir.join(format!("state/pods/{id}.json"));
+    let deadline = Instant::now() + WAIT;
+    while !pod_file.exists() {
+        assert!(Instant::now() < deadline, "no pod file");
+        thread::sleep(Duration::from_millis(20));
+    }
     if matches!(when, PanicWhen::FrozenWithFocus) {
         let out = cli(s, &["freeze", &id.to_string(), "--force"]);
         assert!(out.contains("frozen"), "freeze: {out}");

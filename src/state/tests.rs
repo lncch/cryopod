@@ -255,9 +255,10 @@ fn dripping_client_is_cut_off_at_the_read_deadline() {
     })
     .expect("save");
     let server = s.serve(id, echo).expect("serve");
+    // The server's deadline starts when it accepts, so start the clock before connecting.
+    let start = Instant::now();
     let client = UnixStream::connect(s.socket_path(id)).expect("connect");
     let mut drip = client.try_clone().expect("clone");
-    let start = Instant::now();
     let dripper = std::thread::spawn(move || {
         for _ in 0..20 {
             if drip.write_all(b" ").is_err() {
