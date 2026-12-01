@@ -149,8 +149,11 @@ that session, or if the pod resumed a session by position (`codex resume --last`
   agent or terminal app was tested on Linux.
 - **Not live yet:** Codex, Gemini CLI, opencode (tested against sample data only), and VS Code,
   iTerm2, kitty and WezTerm terminals. Reports welcome.
-- **New in v0.4.0, not live yet:** Hermes, Kimi Code, Grok Build, Qwen Code and Kilo Code are
-  unit-tested against sample stores only, written from each agent's source. No chat was run.
+- **New in v0.4.0:** Hermes and Kimi Code were tested live on macOS (2026-12-01, once each): a
+  pod froze, freed its memory, and thawed into the same chat. Grok Build, Qwen Code and Kilo
+  Code are unit-tested against sample stores only.
+- **Known limit:** the key you press to thaw can be lost when the agent starts slowly (Hermes
+  takes about 10 s). The thaw itself works; press the key again once the agent is up.
 - Typing through cryopod adds about 0.05 ms per key.
 
 Details: [docs/live-tests.md](docs/live-tests.md).

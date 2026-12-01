@@ -268,3 +268,20 @@ Saved under `/private/tmp/claude-501/r9/`: `mix1.out`, `mix2.out`, `fp-rust.out`
 `adopt.out`, `herdr-create.json`, `shots/*.png`. The tmux and herdr command outputs (freeze, thaw,
 `ps`, `herdr agent get`, `herdr tab list`) were not saved to files; their evidence is the printed
 output recorded in this section.
+
+## v0.4.0 live (macOS, 2026-12-01)
+
+Run by the owner's coordinator session on this Mac, once per agent. The numbers below are the
+ones it reported.
+
+- **Hermes:** the pod froze (253 MB freed) and thawed into the same chat (`local-9f21...`).
+  cryopod found the session by the folder rule: the lease in
+  `~/.hermes/runtime/active_sessions.json` named `20261201_...`, an id with no row in
+  `state.db`, so the adapter fell back to the one chat row born in the pod's folder after the
+  pod started.
+- **Kimi Code:** the pod froze (205 MB freed) and thawed into the same session
+  (`session_2c33f8f2...`).
+- **Limit:** the key pressed to thaw can be lost for a slow-starting agent. Hermes takes about
+  10 s to start; cryopod sends queued keys after 0.3 s of quiet output or after 5 s, which can
+  be before Hermes reads its input. The thaw itself works.
+- **Not tested live:** Grok Build, Qwen Code, Kilo Code (sample stores only).

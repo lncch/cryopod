@@ -566,3 +566,23 @@ Written from each agent's source (hermes and kimi as installed on 2026-12-01; gr
 - **grok.** `active_sessions.json` only; no entry (or the community grok-cli) means none.
 - **qwen.** `sessions/<pid>.json` (live-session registry), else the `.runtime.json` sidecar.
 - **kilo.** The opencode adapter with another name and test hook (`CRYOPOD_KILO_BIN`).
+
+### v0.4.0 review round (outside review, Gemini 4 Neon, 2026-12-01)
+
+Thirteen findings, each with a test in `agents/tests/wave1.rs` (`review_01` to `review_13`)
+or `help.rs` that failed before its fix.
+
+- **Flags** (`agents/mod.rs`): `named` replaces `flag_value`. It stops at `--`, splits `=`,
+  and treats a missing or empty value, two different values, or an attached/bundled short flag
+  holding a session letter (`-rlatest`, `-yc`, `-pcoder`) as "unnamed" (refuse). `has_flag`
+  stops at `--` and sees letters inside clusters. A fork flag (`--fork`, `--cloud-fork`,
+  `--fork-session`) records no id and is not an unnamed resume, in opencode too.
+- **help.rs:** a yargs type tag on a wrapped line makes the switch above a value flag; a
+  dropped value flag never takes a following flag; a cluster holding a dropped letter is dropped.
+- **Never a guessed "empty":** grok and qwen refuse when the summary or transcript is missing
+  or unreadable; only grok's `num_messages: 0` or Hermes' `message_count = 0` is empty. qwen
+  reads `QWEN_RUNTIME_DIR` inside a pod and looks for `<id>.jsonl` under every project.
+- **hermes:** a row with a parent is never a fresh chat in the folder rule (only `live_tip`
+  reaches it); `--in DIR` searches DIR; `-w` refuses; `-c NAME` is interactive.
+- Changed expectations: `grok_refuses_what_it_cannot_prove` (no summary: none, was empty) and
+  `qwen_falls_back_to_the_runtime_sidecar` (needs a transcript; without one: none, was empty).
