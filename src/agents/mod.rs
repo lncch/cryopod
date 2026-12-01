@@ -6,6 +6,7 @@ mod claude;
 mod codex;
 mod crush;
 mod cursor;
+mod droid;
 mod gemini;
 mod goose;
 mod grok;
@@ -215,7 +216,7 @@ pub(crate) trait Agent: Send + Sync {
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String>;
 }
 
-pub(crate) fn names() -> [&'static str; 13] {
+pub(crate) fn names() -> [&'static str; 14] {
     [
         "claude",
         "codex",
@@ -229,6 +230,7 @@ pub(crate) fn names() -> [&'static str; 13] {
         "crush",
         "cursor-agent",
         "goose",
+        "droid",
         "openhands",
     ]
 }
@@ -248,6 +250,7 @@ pub(crate) fn new(name: &str, bin: &Path, state_dir: &Path) -> Option<Box<dyn Ag
         "crush" => Box::new(crush::Crush::new(bin, state_dir)),
         "cursor-agent" => Box::new(cursor::Cursor::new(bin, state_dir)),
         "goose" => Box::new(goose::Goose::new(bin, state_dir)),
+        "droid" => Box::new(droid::Droid::new(bin, state_dir)),
         "openhands" => Box::new(openhands::OpenHands::new(bin, state_dir)),
         _ => return None,
     })

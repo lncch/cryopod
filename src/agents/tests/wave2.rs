@@ -13,6 +13,7 @@ use time::OffsetDateTime;
 
 use super::super::crush::Crush;
 use super::super::cursor::Cursor;
+use super::super::droid::{folder as droid_folder, Droid};
 use super::super::goose::Goose;
 use super::super::openhands::OpenHands;
 use super::super::{is_uuid, names, new, rivals, Agent, FindError, Info, PodView, Rival};
@@ -1239,5 +1240,288 @@ fn openhands_resume_argv() {
             "{args:?}"
         );
     }
+}
+
+// ---- droid ----
+
+/// A droid adapter that reads a file's mtime as its birth time, so tests can date files.
+fn droid() -> Droid {
+    let mut d = Droid::new(Path::new(""), Path::new(""));
+    d.born = |p| fs::metadata(p).and_then(|m| m.modified()).ok();
+    d
+}
+
+/// `<home>/sessions/-w/<id>.jsonl` born (and last written) at `born`, with `lines` messages;
+/// `extra` goes into its `session_start` line.
+fn droid_session(home: &Path, id: &str, born: SystemTime, lines: usize, extra: &serde_json::Value) {
+    let mut start = json!({"type": "session_start", "id": id, "title": format!("title {id}"),
+                           "owner": "me", "version": 2, "cwd": "/w"});
+    if let (Some(s), Some(e)) = (start.as_object_mut(), extra.as_object()) {
+        s.extend(e.clone());
+    }
+    let mut body = format!("{start}\n");
+    for i in 0..lines {
+        let _ = writeln!(
+            body,
+            "{{\"type\":\"message\",\"id\":\"m{i}\",\"timestamp\":\"2026-12-01T00:00:00Z\"}}"
+        );
+    }
+    let path = home.join("sessions/-w").join(format!("{id}.jsonl"));
+    write(&path, &body);
+    set_mtime(&path, born);
+}
+
+#[test]
+fn droid_args() {
+    let d = droid();
+    for args in [
+        &[][..],
+        &["review app.tsx"],
+        &["--resume", U1],
+        &["-r", U1],
+        &["resume", U1],
+        &["resume"],
+        &["--resume", "--last"],
+        &["--fork", U1],
+        &["--auto", "high"],
+    ] {
+        assert!(d.interactive(&strings(args)), "{args:?}");
+    }
+    for args in [
+        &["exec", "-s", U1, "hi"][..],
+        &["mcp", "list"],
+        &["search", "x"],
+        &["doctor"],
+        &["-v"],
+        &["--help"],
+    ] {
+        assert!(!d.interactive(&strings(args)), "{args:?}");
+    }
+    for (args, want) in [
+        (&["--resume", U1][..], Some(U1)),
+        (&["-r", U1], Some(U1)),
+        (&["--resume=11111111-1111-4111-8111-111111111111"], Some(U1)),
+        (
+            &[
+                "--resume",
+                "https://app.factory.ai/sessions/11111111-1111-4111-8111-111111111111",
+            ],
+            Some(U1),
+        ),
+        (&["resume", U1], Some(U1)),
+        (&["resume", U1, "and go on"], Some(U1)),
+        (&["--resume"], None),
+        (&["--resume", "--last"], None),
+        (&["--resume", "some prompt"], None),
+        (&["resume"], None),
+        (&["resume", "--last"], None),
+        // a fork makes a new session
+        (&["--fork", U1], None),
+        (&["resume", U1, "--fork"], None),
+        (&["-r", U1, "-r", U2], None),
+        (&["-ar", U1], None),
+    ] {
+        assert_eq!(d.recorded_id(&strings(args)).as_deref(), want, "{args:?}");
+    }
+    for (args, want) in [
+        (&["--resume"][..], true),
+        (&["-r"], true),
+        (&["--resume", "--last"], true),
+        (&["--resume", "some prompt"], true),
+        (&["resume"], true),
+        (&["resume", "--last"], true),
+        (&["-r", U1, "-r", U2], true),
+        (&["-ar", U1], true),
+        (&["--resume", U1], false),
+        (&["resume", U1], false),
+        (&["--fork", U1], false),
+        (&["resume", U1, "--fork"], false),
+        (&["review app.tsx"], false),
+        (&[], false),
+    ] {
+        assert_eq!(d.resumes_unnamed(&strings(args)), want, "{args:?}");
+    }
+}
+
+#[test]
+fn droid_finds_the_session_born_in_this_folder() {
+    let home = TempDir::new();
+    let h = home.path();
+    let (old, late) = (now() - MIN, now() + Duration::from_secs(3));
+    droid_session(h, U1, old, 4, &json!({}));
+    droid_session(h, U2, late, 2, &json!({}));
+    // a sub-agent's session has a calling session: never the pod's chat
+    droid_session(
+        h,
+        U3,
+        late,
+        1,
+        &json!({"callingSessionId": U2, "callingToolUseId": "t1"}),
+    );
+    let got = droid().find(&pod(Some(h))).unwrap().unwrap();
+    assert_eq!(
+        (got.sid.as_str(), got.title.as_str()),
+        (U2, "title 22222222-2222-4222-8222-222222222222")
+    );
+    assert!(
+        !got.empty && !got.busy_known && got.active.is_some(),
+        "{got:?}"
+    );
+    // droid writes the session's first line when the TUI opens: one line is an empty session
+    droid_session(h, U2, late, 0, &json!({}));
+    assert!(droid().find(&pod(Some(h))).unwrap().unwrap().empty);
+    // a pod started with --fork owns the fork, which names its parent
+    let home = TempDir::new();
+    droid_session(home.path(), U1, old, 4, &json!({}));
+    droid_session(home.path(), U2, late, 4, &json!({"parent": U1}));
+    let mut p = pod(Some(home.path()));
+    p.args = strings(&["--fork", U1]);
+    assert_eq!(droid().find(&p).unwrap().unwrap().sid, U2);
+    // the recorded session, resumed
+    let home = TempDir::new();
+    droid_session(home.path(), U1, old, 4, &json!({}));
+    let mut p = pod(Some(home.path()));
+    p.recorded = Some(U1.into());
+    assert_eq!(droid().find(&p).unwrap().unwrap().sid, U1);
+}
+
+#[test]
+fn droid_refuses_to_guess() {
+    let d = droid();
+    let home = TempDir::new();
+    let h = home.path();
+    let (old, late) = (now() - MIN, now() + Duration::from_secs(3));
+    assert!(d.find(&pod(Some(h))).unwrap().is_none());
+    // a /fork, /compress or /handoff in the TUI moved the chat to a child session: refuse
+    droid_session(h, U2, late, 2, &json!({}));
+    droid_session(h, U3, late, 1, &json!({"parent": U2}));
+    assert!(ambiguous(&d.find(&pod(Some(h)))));
+    // two new sessions (a /new, or another droid here): refuse
+    droid_session(h, U3, late, 1, &json!({}));
+    assert!(ambiguous(&d.find(&pod(Some(h)))));
+    // an unreadable new session file: refuse
+    write(h.join("sessions/-w").join(format!("{U3}.jsonl")), "{");
+    assert!(ambiguous(&d.find(&pod(Some(h)))));
+    // an older session written to since the pod started (/sessions in the TUI): refuse
+    let home = TempDir::new();
+    let h = home.path();
+    droid_session(h, U1, old, 4, &json!({}));
+    set_mtime(&h.join("sessions/-w").join(format!("{U1}.jsonl")), late);
+    droid_session(h, U2, late, 1, &json!({}));
+    assert!(ambiguous(&d.find(&pod(Some(h)))));
+    // a recorded pod and a new session: refuse
+    droid_session(h, U1, old, 4, &json!({}));
+    let mut p = pod(Some(h));
+    p.recorded = Some(U1.into());
+    assert!(ambiguous(&d.find(&p)));
+    // --resume --last: refuse
+    let mut p = pod(Some(h));
+    p.unknown_resume = true;
+    assert!(ambiguous(&d.find(&p)));
+    // a rival pod here started first
+    let home = TempDir::new();
+    droid_session(home.path(), U2, late, 1, &json!({}));
+    let mut p = pod(Some(home.path()));
+    p.rivals = vec![Rival {
+        id: 9,
+        started: now(),
+        sid: String::new(),
+    }];
+    assert!(ambiguous(&d.find(&p)));
+    // --cwd or a worktree moves the session to another folder: nothing
+    for args in [&["--cwd", "/x"][..], &["-w"], &["--worktree-dir=/t"]] {
+        let mut p = pod(Some(home.path()));
+        p.args = strings(args);
+        assert!(d.find(&p).unwrap().is_none(), "{args:?}");
+    }
+    // a session whose start line names another folder (a name collision) is not this folder's
+    let home = TempDir::new();
+    droid_session(home.path(), U2, late, 1, &json!({"cwd": "/other/w"}));
+    assert!(d.find(&pod(Some(home.path()))).unwrap().is_none());
+}
+
+/// Without the test seam the adapter reads the file system's birth time, which this OS gives.
+#[test]
+fn droid_reads_real_birth_times() {
+    let home = TempDir::new();
+    let path = home.path().join("f.jsonl");
+    write(&path, "x");
+    let d = Droid::new(Path::new(""), Path::new(""));
+    let born = (d.born)(&path).expect("this OS gives birth times");
+    assert!(born <= SystemTime::now() && born >= now() - MIN, "{born:?}");
+}
+
+#[test]
+fn droid_home_follows_its_env() {
+    let _lock = env_lock();
+    let old = ["FACTORY_HOME_OVERRIDE", "HOME"].map(|k| (k, env::var_os(k)));
+    env::set_var("HOME", "/h");
+    env::remove_var("FACTORY_HOME_OVERRIDE");
+    assert_eq!(droid().home(), Some(PathBuf::from("/h/.factory")));
+    env::set_var("FACTORY_HOME_OVERRIDE", "/o");
+    assert_eq!(droid().home(), Some(PathBuf::from("/o/.factory")));
+    for (k, v) in old {
+        match v {
+            Some(v) => env::set_var(k, v),
+            None => env::remove_var(k),
+        }
+    }
+}
+
+#[test]
+fn droid_folder_name_is_the_real_path_with_dashes() {
+    assert_eq!(droid_folder("/Users/a/my-proj"), "-Users-a-my-proj");
+    assert_eq!(droid_folder("/a//b/"), "-a-b");
+}
+
+#[test]
+fn droid_resume_argv() {
+    let d = droid();
+    let full = Info {
+        sid: U2.into(),
+        ..Info::default()
+    };
+    for (args, want) in [
+        (&[][..], format!("droid --resume {U2}")),
+        (
+            &["review app.tsx", "--auto", "high"],
+            format!("droid --auto high --resume {U2}"),
+        ),
+        (
+            &["-r", U1, "--settings", "s.json"],
+            format!("droid --settings s.json --resume {U2}"),
+        ),
+        (
+            &["--resume", "--last", "--use-spec"],
+            format!("droid --use-spec --resume {U2}"),
+        ),
+        (
+            &["--fork", U1, "--append-system-prompt", "be brief"],
+            format!("droid --append-system-prompt be brief --resume {U2}"),
+        ),
+        (
+            &["resume", U1, "go on", "--fork"],
+            format!("droid --resume {U2}"),
+        ),
+        (
+            &["--use-spec", "--", "-r"],
+            format!("droid --use-spec --resume {U2}"),
+        ),
+    ] {
+        assert_eq!(
+            d.resume_argv("droid", &strings(args), &full).join(" "),
+            want,
+            "{args:?}"
+        );
+    }
+    let empty = Info {
+        empty: true,
+        ..full
+    };
+    assert_eq!(
+        d.resume_argv("droid", &strings(&["--auto", "low", "hi"]), &empty)
+            .join(" "),
+        "droid --auto low"
+    );
 }
 
