@@ -16,8 +16,9 @@
 
 ![cryopod demo](demo/demo.gif)
 
-Every open Claude Code, Codex, Gemini CLI, opencode, Hermes, Kimi Code, Grok Build, Qwen Code or
-Kilo Code session holds 150 to 700 MB, even when idle. cryopod works like sleeping tabs in a browser: it stops an idle agent and frees its
+Every open Claude Code, Codex, Gemini CLI, opencode, Hermes, Kimi Code, Grok Build, Qwen Code,
+Kilo Code, Crush, Copilot CLI, Cursor Agent, Goose, Droid, Auggie or OpenHands session holds 150
+to 700 MB, even when idle. cryopod works like sleeping tabs in a browser: it stops an idle agent and frees its
 memory, the tab stays open, and any key brings the agent back with the same chat. Nothing is
 deleted, because every agent already saves the conversation to disk.
 
@@ -87,6 +88,7 @@ with the same chat. It skips any session that is busy or has text in its prompt.
 |---|---|
 | claude | freezes after 30 minutes idle |
 | codex, gemini, opencode, hermes, kimi, grok, qwen, kilo | off |
+| crush, copilot, cursor-agent, goose, droid, auggie, openhands | off |
 
 Claude writes its state to disk, so cryopod can tell when a permission prompt is open. The
 others show no such signal, so auto-freeze is off for them (manual `freeze` still works).
@@ -131,13 +133,31 @@ prompt again.
 | grok | `~/.grok/active_sessions.json` (pid) only | `grok <opts> --resume <id>` |
 | qwen | `~/.qwen/sessions/<pid>.json`; else `projects/*/chats/<id>.runtime.json` (pid) | `qwen <opts> --resume <id>` |
 | kilo | `kilo session list --format json` | `kilo <opts> -s <id>` |
+| crush | `sessions` in the project's `.crush/crush.db` (nearest `.crush` up from the folder) | `crush <opts> -s <id>` |
+| copilot | the pod names it: the first start adds `--session-id <new uuid>` | `copilot <opts> --session-id <id>` |
+| cursor-agent | `~/.cursor/chats/<md5(folder)>/<id>/meta.json` and `store.db` | `cursor-agent <opts> --resume <id>` |
+| goose | `sessions` in `~/.local/share/goose/sessions/sessions.db` (`working_dir`) | `goose session <opts> --resume --session-id <id>` |
+| droid | `~/.factory/sessions/<folder>/<id>.jsonl` (born time: the file's birth time) | `droid <opts> --resume <id>` |
+| auggie | `~/.augment/sessions-v2/--<git root>--/<id>.jsonl` | `auggie <opts> --session <id>` |
+| openhands | `~/.openhands/conversations/<id>/base_state.json` and `events/` | `openhands <opts> --resume <id>` |
 
-Claude, grok and qwen are exact: a file maps the agent's pid to its session. Hermes and kimi use
-such a file when it is there and trustworthy (hermes refuses when its leased session ended,
-because the chat moved to another one). For the rest, cryopod takes the session in the pod's
-folder that started after the pod did. It refuses to freeze if two match, if another pod in the same folder may own
-that session, or if the pod resumed a session by position (`codex resume --last`,
-`gemini --resume latest`, `opencode -c`): start it with the session id instead.
+Claude, grok and qwen are exact: a file maps the agent's pid to its session. Copilot is exact
+too: cryopod picks the new session's id itself and passes it on the first start (not when you
+name or resume a session yourself), and freezes only while copilot's in-use lock on that
+session belongs to the pod. Hermes and kimi use such a file when it is there and
+trustworthy (hermes refuses when its leased session ended, because the chat moved to another
+one). For the rest, cryopod takes the session in the pod's folder that started after the pod
+did. It refuses to freeze if two match, if another pod in the same folder may own that session,
+or if the pod resumed a session by position (`codex resume --last`, `gemini --resume latest`,
+`opencode -c`): start it with the session id instead. Crush and auggie keep sessions per
+project, so there "folder" means the project, and a pod anywhere in it counts. Crush, auggie
+and openhands write a session only after the first prompt, so a session born before you first
+typed into the pod is another run's (a script's `crush run`) and is never taken.
+
+Crush, cursor-agent, goose, droid, auggie and openhands can switch chats inside one run
+(`/new`, `/resume`, `/fork`). cryopod refuses when it sees that: a second new session, an older
+session written since the pod started, or a new forked session. A switch to an older chat that
+writes nothing to it is not seen; the thaw then reopens the chat the pod started with.
 
 ## What is tested
 
@@ -152,6 +172,9 @@ that session, or if the pod resumed a session by position (`codex resume --last`
 - **New in v0.4.0:** Hermes and Kimi Code were tested live on macOS (2026-12-01, once each): a
   pod froze, freed its memory, and thawed into the same chat. Grok Build, Qwen Code and Kilo
   Code are unit-tested against sample stores only.
+- **New in v0.5.0:** Crush, Copilot CLI, Cursor Agent, Goose, Droid, Auggie and OpenHands are
+  tested against sample stores built from each agent's source or shipped package only. None of
+  them ran under cryopod yet. Reports welcome.
 - **Known limit:** the key you press to thaw can be lost when the agent starts slowly (Hermes
   takes about 10 s). The thaw itself works; press the key again once the agent is up.
 - Typing through cryopod adds about 0.05 ms per key.
@@ -165,6 +188,10 @@ Details: [docs/live-tests.md](docs/live-tests.md).
 - Scheduled tasks Claude creates by itself are not detected, and freezing loses them.
 - Thawing restarts the agent, so MCP servers restart too.
 - Windows is not supported.
+- **Not supported:** aider and continue (no resume by id), amp (threads live on Amp's
+  servers), kiro (store undocumented), and cline: its interactive mode usually runs the agent in
+  a shared background hub process, which keeps the session and its memory when the `cline`
+  window exits, so freezing would free little and a running turn would go on unseen.
 
 ## License
 

@@ -618,3 +618,76 @@ Tests `r3_01` to `r3_03` in `agents/tests/wave1.rs`, each failing first.
   records only its own cwd.
 - Changed expectation: `r2_05`, `qwen -i -- -m x` now resumes as `qwen --resume SID` (`--`
   ends the options), not `qwen -m x --resume SID`.
+
+## v0.5.0: wave 2 adapters (crush, copilot, cursor-agent, goose, droid, auggie, openhands)
+
+Written from each agent's source or shipped package (crush v0.104.0, goose v1.61 @8c075f52,
+openhands CLI v1.16.0 with SDK excerpts, the closed bundles of Copilot CLI 1.0.118,
+cursor-agent 2026.12.01-2cce722, droid 1.24.0 and auggie 1.2.3). None is installed here: each
+is unit-tested against sample stores only. Tests in `agents/tests/wave2.rs`, each seen failing
+against a stub adapter first.
+
+- **Shared.** `Agent::preset_session` (default `None`) gives the args of the pod's first start;
+  `pod/event_loop.rs` calls it only there, so a thaw (which starts from the resume command)
+  never gets it. Only copilot uses it (`only_copilot_presets_a_session`; pod tests
+  `copilot_pod_presets_its_session_id_once`, `copilot_pod_keeps_a_named_session`; the fake agent
+  gains a `copilot` link). `new_uuid` reads `/dev/urandom`. `md5.rs` (RFC 1321 vectors) names
+  cursor-agent's chat buckets. `rivals` now compares a per-agent scope: crush and auggie keep
+  sessions per project (nearest `.crush`, git root), so pods in two folders of one project are
+  rivals; a pod run with a flag that moves its folder or store (`elsewhere_flags`: hermes
+  `--in`, crush `-c`/`-D`, auggie `-w`/`--session-dir`/..., cursor-agent `--workspace`/`-w`,
+  droid `--cwd`/`-w`) counts in every folder, and its own adapter refuses.
+- **Sessions written on the first prompt.** `PodView::typed` is the first key sent to this
+  agent run (`Loop::first_key`, reset on every start; `None` for an adopted pane). crush,
+  auggie and openhands take a new session only if it was born after that (or after the start
+  when the args carry a first prompt: auggie's words, openhands `-t`/`-f`), so a one-shot run
+  of the same agent in the folder (`crush run`, `auggie -p`, `openhands --headless`) while the
+  pod has no session is not taken (review finding 1; tests `*_needs_a_key_typed_before_*`).
+- **Switching chats in one run.** crush, cursor-agent, goose, droid, auggie and openhands can
+  move to another chat (`/new`, `/resume`, `/fork`). Besides `pick` (two new sessions refuse),
+  each refuses when an older session was written since the pod started, or when a new forked
+  child appeared (unless the pod itself started with `--fork`).
+- **crush.** `.crush/crush.db` found by walking up; top-level rows only; `-s` names a session
+  only by full UUID (other values are hash prefixes); empty = `message_count = 0`. The
+  data-dir lock is opt-in and taken only by crush's server (`db/connect.go:77-84`,
+  `backend/backend.go:549`), so it is not used. Its help (fang) prints no value names: flags
+  are a built-in table.
+- **copilot.** The first start adds `--session-id <uuid>` when no session flag is given and
+  the run is interactive; the pod file records it. Thaw: `--session-id <id>` (copilot resumes
+  it, or recreates it under that id if nothing was written), as its own `/restart` does
+  (`cli-main.js`, `"--session-id",m.sessionId`). The pod's process must hold
+  `inuse.<pid>.lock` in the recorded session's folder (lock name from the package's strings);
+  one in another session's folder refuses. No preset and no freeze with `--cloud`,
+  `--connect` or `--ahp`, whose code paths return before reading `--session-id`, nor with a
+  `--config-dir` starting with `~` (review finding 2). The fake e2e agent, run as `copilot`,
+  writes that lock. Copilot takes no bare words, so an unknown value flag
+  makes the run pass through rather than freeze.
+- **cursor-agent.** Bucket `chats/md5(path.resolve(cwd))` (`src/state/index.ts`); `meta.json`
+  gives born time, `hasConversation`, `isSubagent`; empty only when the sidecar says no
+  conversation and `store.db` has no blobs. `--workspace` and `-w` refuse.
+- **goose.** `$XDG_DATA_HOME/goose` or `~/.local/share/goose` on macOS too (etcetera 0.11
+  `choose_app_strategy` is Xdg off Windows), `GOOSE_PATH_ROOT/data` when absolute; only
+  `session_type = 'user'` rows without parent or recipe; empty = no `messages` rows.
+- **droid.** Born time is the file's birth time (`metadata().created()`): droid writes the
+  session's first line when the TUI opens and stores no creation time. Without one from the OS
+  it refuses. Folder `-<realpath with / as ->`; the start line's `cwd` must match.
+- **auggie.** Project = git root (walk up to `.git`) or the folder; sessions are written only
+  after the first reply, so a pod with none yet cannot freeze; `--session` with the full id.
+- **openhands.** Born time = the first event file's mtime (written once; the SDK's event
+  timestamps are naive local times). `waiting_for_confirmation` pins the pod: a thaw might run
+  the pending action unapproved. `-t`/`-f` without `--headless` open the TUI. A long flag that
+  argparse would expand (`--tas`) makes the run pass through (review finding 3).
+- **cline: not added.** Interactive mode runs `backendMode: "auto"`
+  (`apps/cli/src/runtime/interactive/session-runtime.ts:159-169`): with a hub up, the agent
+  runs in a detached, shared hub daemon (`sdk/packages/core/src/hub/daemon/index.ts:531-540`,
+  `detached: true` and `unref()`). The client's stop only sends `session.detach`
+  (`hub/runtime-host/hub-runtime-host.ts:1373-1377`), and the hub's detach handler only drops
+  the client from its participant list (`hub/server/handlers/session-handlers.ts:1003-1011`);
+  the session and its memory stay in the hub, which has no idle exit. A freeze would free
+  little and a running turn would go on unseen.
+- Review (independent read-only pass): the three findings above fixed, each with a test that
+  failed first. Not fixed: `Base::interactive` matches one-shot flags only whole, so a cluster
+  like `cursor-agent -fp "x"` is podded (its thaw drops the cluster, so no prompt is sent
+  twice); this predates wave 2.
+- Changed expectations: `interactive_and_recorded` counts 16 adapters (was 9); the
+  `setup_unknown` golden gains the seven alias lines; `PodView` gains `typed`.
