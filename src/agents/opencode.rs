@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Deserialize;
 
 use super::{
-    born_after, clean_path, from_unix_ms_f64, has_flag, named, null_as_default, pick, Agent, Base,
-    FindError, Info, Named, PodView,
+    born_after, clean_path, from_unix_ms_f64, has_flag, named, null_as_default, pick, switch,
+    Agent, Base, FindError, Info, Named, PodView, Switch,
 };
 use crate::help::{self, Positionals};
 
@@ -106,7 +106,7 @@ impl Agent for OpenCode {
 
     /// `-s <id>`; a fork (`--fork`, kilo's `--cloud-fork`) makes a new session instead.
     fn recorded_id(&self, args: &[String]) -> Option<String> {
-        if has_flag(args, &FORK) {
+        if switch(args, &FORK) != Switch::Off {
             return None;
         }
         match named(args, &SESSION) {
@@ -118,8 +118,11 @@ impl Agent for OpenCode {
     /// `-c` / `--continue` takes the last session, by position; so does an `-s` naming none. A
     /// fork is a new session, which the born-after rule finds.
     fn resumes_unnamed(&self, args: &[String]) -> bool {
-        !has_flag(args, &FORK)
-            && (has_flag(args, &CONTINUE) || named(args, &SESSION) == Named::Unnamed)
+        match switch(args, &FORK) {
+            Switch::On => false,
+            Switch::Unclear => true,
+            Switch::Off => has_flag(args, &CONTINUE) || named(args, &SESSION) == Named::Unnamed,
+        }
     }
 
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {

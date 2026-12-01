@@ -437,6 +437,38 @@ fn has_flag(args: &[String], names: &[&str]) -> bool {
         .any(|a| names.contains(&flag_name(a)) || in_cluster(a, names))
 }
 
+/// What a boolean switch like `--fork` says: given bare or `=true`, absent or `=false`, or with
+/// another value (or both ways), which names nothing for sure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Switch {
+    Off,
+    On,
+    Unclear,
+}
+
+/// Reads the switches `names` before `--` (yargs accepts `--fork=false`).
+fn switch(args: &[String], names: &[&str]) -> Switch {
+    let mut out: Option<Switch> = None;
+    for a in before_dashes(args) {
+        let (name, val) = a
+            .split_once('=')
+            .map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
+        if !names.contains(&name) {
+            continue;
+        }
+        let s = match val {
+            None | Some("true") => Switch::On,
+            Some("false") => Switch::Off,
+            Some(_) => Switch::Unclear,
+        };
+        out = Some(match out {
+            Some(o) if o != s => Switch::Unclear,
+            _ => s,
+        });
+    }
+    out.unwrap_or(Switch::Off)
+}
+
 /// What `args` say about a group of flags that name a session (like `-r`, `--resume`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Named<'a> {
@@ -481,8 +513,10 @@ fn named<'a>(args: &'a [String], names: &[&str]) -> Named<'a> {
 /// args resume without one name. A fork (`--fork-session`) makes a new session, which the
 /// born-after rule finds: neither.
 fn uuid_resume(args: &[String], session_id: &[&str], resume: &[&str]) -> (Option<String>, bool) {
-    if has_flag(args, &["--fork-session"]) {
-        return (None, false);
+    match switch(args, &["--fork-session"]) {
+        Switch::On => return (None, false),
+        Switch::Unclear => return (None, true),
+        Switch::Off => {}
     }
     let (new, old) = (named(args, session_id), named(args, resume));
     let cont = has_flag(args, &["-c", "--continue"]);

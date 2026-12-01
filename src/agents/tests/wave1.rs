@@ -379,6 +379,7 @@ Options:
   -i, --prompt-interactive    Execute the provided prompt and continue in
                               interactive mode                        [string]
   -c, --continue              Resume the most recent session.        [boolean]
+  -y, --yolo                  Automatically accept all actions.      [boolean]
   -r, --resume                Resume a specific session by its ID.    [string]
       --session-id            Specify a session ID for this run.      [string]
       --fork-session          Create a new forked session.           [boolean]
@@ -1295,7 +1296,7 @@ fn review_11_hermes_continue_by_name_is_interactive() {
     }
 }
 
-/// #12: `--in DIR` runs Hermes in DIR; `-w` in a worktree folder cryopod does not know.
+/// #12: `--in DIR` runs Hermes in DIR, and `-w` in a worktree folder: the folder rule refuses both.
 #[test]
 fn review_12_hermes_folder_rule_follows_in_and_refuses_worktrees() {
     let home = TempDir::new();
@@ -1312,18 +1313,10 @@ fn review_12_hermes_folder_rule_follows_in_and_refuses_worktrees() {
         args: strings(args),
         ..pod_of(&home, 4242)
     };
-    assert_eq!(
-        hermes()
-            .find(&with(&["--in", "/other"]))
-            .unwrap()
-            .unwrap()
-            .sid,
-        "g-other"
-    );
-    assert_eq!(
-        hermes().find(&with(&["--in=sub"])).unwrap().unwrap().sid,
-        "g-sub"
-    );
+    // round 2: another folder's pods are not this pod's rivals, so `--in` elsewhere refuses
+    // (the folder is still read: g-w in /w is not taken either)
+    assert!(hermes().find(&with(&["--in", "/other"])).unwrap().is_none());
+    assert!(hermes().find(&with(&["--in=sub"])).unwrap().is_none());
     assert!(hermes().find(&with(&["-w"])).unwrap().is_none());
     assert!(hermes()
         .find(&with(&["chat", "--worktree"]))
@@ -1359,5 +1352,181 @@ fn review_13_mixed_flags_and_double_dash() {
     assert!(
         !qwen().interactive(&strings(&["--", "-i"])),
         "qwen: `-i` after -- is a one-shot prompt"
+    );
+}
+
+// ---- review round 2 ----
+
+/// r2 #1: a pod started in DIR is not a rival of `hermes --in DIR` started elsewhere (rivals
+/// share the pod's cwd), so the folder rule refuses when `--in` names another folder.
+#[test]
+fn r2_01_hermes_in_another_folder_refuses_the_folder_rule() {
+    let home = TempDir::new();
+    let t = now_secs();
+    hermes_db(
+        home.path(),
+        &[
+            ("s-1", "cli", "/other", t + 2.0, None, None, None, 2, ""),
+            ("g-w", "cli", "/w", t + 2.0, None, None, None, 2, ""),
+        ],
+    );
+    let with = |args: &[&str]| PodView {
+        args: strings(args),
+        ..pod_of(&home, 4242)
+    };
+    assert!(
+        hermes().find(&with(&["--in", "/other"])).unwrap().is_none(),
+        "s-1 may be another pod's"
+    );
+    assert_eq!(
+        hermes().find(&with(&["--in", "."])).unwrap().unwrap().sid,
+        "g-w",
+        "--in the pod's own folder"
+    );
+    // an exact lease still names the session
+    hermes_leases(home.path(), &[(4242, "s-1", t + 1.0)]);
+    assert_eq!(
+        hermes()
+            .find(&with(&["--in", "/other"]))
+            .unwrap()
+            .unwrap()
+            .sid,
+        "s-1"
+    );
+}
+
+/// r2 #2: yargs reads `--fork=false` as no fork; any value but true/false names nothing.
+#[test]
+fn r2_02_fork_false_is_no_fork() {
+    let k = kilo(Path::new(""));
+    let o = OpenCode::new(Path::new(""), Path::new(""));
+    let both: [&dyn Agent; 2] = [&k, &o];
+    for a in both {
+        assert!(
+            a.resumes_unnamed(&strings(&["-c", "--fork=false"])),
+            "{} -c",
+            a.name()
+        );
+        assert_eq!(
+            a.recorded_id(&strings(&["-s", "ses_orig", "--fork=false"]))
+                .as_deref(),
+            Some("ses_orig"),
+            "{}",
+            a.name()
+        );
+        let maybe = &["-s", "ses_orig", "--fork=maybe"][..];
+        assert!(
+            names_none(a, maybe) && a.resumes_unnamed(&strings(maybe)),
+            "{} =maybe",
+            a.name()
+        );
+        let yes = &["-s", "ses_orig", "--fork=true"][..];
+        assert!(
+            names_none(a, yes) && !a.resumes_unnamed(&strings(yes)),
+            "{} =true",
+            a.name()
+        );
+    }
+    assert!(k.resumes_unnamed(&strings(&["-c", "--cloud-fork=false"])));
+    let args = strings(&["-r", UUID, "--fork-session=false"]);
+    assert_eq!(grok().recorded_id(&args).as_deref(), Some(UUID));
+    assert_eq!(qwen().recorded_id(&args).as_deref(), Some(UUID));
+}
+
+/// r2 #3: a cluster whose last letter takes a value with nothing attached takes the next word:
+/// kept with the cluster, or dropped with it.
+#[test]
+fn r2_03_cluster_ending_in_a_value_flag_takes_the_next_word() {
+    let sid = info("SID");
+    assert_eq!(
+        kimi().resume_argv("kimi", &strings(&["-ym", "k2"]), &sid),
+        ["kimi", "-ym", "k2", "-S", "SID"]
+    );
+    assert_eq!(
+        hermes().resume_argv("hermes", &strings(&["chat", "-vq", "hello"]), &sid),
+        ["hermes", "chat", "--resume", "SID"]
+    );
+    assert_eq!(
+        hermes().resume_argv("hermes", &strings(&["chat", "-vc", "my chat"]), &sid),
+        ["hermes", "chat", "--resume", "SID"]
+    );
+    let o = super::with_help(
+        OpenCode::new(Path::new(""), Path::new("")),
+        |a| &mut a.0,
+        super::YARGS_HELP,
+        "opencode",
+    );
+    assert_eq!(
+        o.resume_argv("opencode", &strings(&["-cs", "ses_old", "--fork"]), &sid),
+        ["opencode", "-s", "SID"]
+    );
+}
+
+/// r2 #4: positionals reads a bare value flag the way clean does: `--resume -m x` has no prompt.
+#[test]
+fn r2_04_bare_value_flag_before_a_flag_is_still_interactive() {
+    assert!(qwen().interactive(&strings(&["--resume", "-m", "qwen3-coder"])));
+    assert!(qwen().interactive(&strings(&["-r", "-m", "qwen3-coder"])));
+    let g = super::with_help(
+        super::super::gemini::Gemini::new(Path::new(""), Path::new("")),
+        |a| &mut a.0,
+        super::GEMINI_HELP,
+        "gemini",
+    );
+    assert!(g.interactive(&strings(&["--resume", "-m", "flash"])));
+}
+
+/// r2 #5: a dropped prompt flag takes its value even when the value starts with `-` (or is a
+/// literal `--`); only a known flag of the agent is not a value.
+#[test]
+fn r2_05_dropped_prompt_flag_takes_a_dash_value() {
+    let sid = info("SID");
+    let g = super::with_help(
+        super::super::gemini::Gemini::new(Path::new(""), Path::new("")),
+        |a| &mut a.0,
+        super::GEMINI_HELP,
+        "gemini",
+    );
+    assert_eq!(
+        g.resume_argv(
+            "gemini",
+            &strings(&["-i", "-- fix bug", "-m", "flash"]),
+            &sid
+        ),
+        ["gemini", "-m", "flash", "--resume", "SID"]
+    );
+    let o = super::with_help(
+        OpenCode::new(Path::new(""), Path::new("")),
+        |a| &mut a.0,
+        super::YARGS_HELP,
+        "opencode",
+    );
+    assert_eq!(
+        o.resume_argv(
+            "opencode",
+            &strings(&["--prompt", "-- fix bug", "-m", "a/b"]),
+            &sid
+        ),
+        ["opencode", "-m", "a/b", "-s", "SID"]
+    );
+    for args in [
+        &["-i", "--", "-m", "x"][..],
+        &["-i", "- hello", "-m", "x"],
+        &["-i", "-- fix bug", "-m", "x"],
+    ] {
+        assert_eq!(
+            qwen().resume_argv("qwen", &strings(args), &sid),
+            ["qwen", "-m", "x", "--resume", "SID"],
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        hermes().resume_argv("hermes", &strings(&["chat", "-q", "-- fix bug"]), &sid),
+        ["hermes", "chat", "--resume", "SID"]
+    );
+    // #9 still holds: `-m` is a known flag, so a bare --resume takes nothing
+    assert_eq!(
+        qwen().resume_argv("qwen", &strings(&["--resume", "-m", "x"]), &sid),
+        ["qwen", "-m", "x", "--resume", "SID"]
     );
 }

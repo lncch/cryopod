@@ -583,6 +583,22 @@ or `help.rs` that failed before its fix.
   or unreadable; only grok's `num_messages: 0` or Hermes' `message_count = 0` is empty. qwen
   reads `QWEN_RUNTIME_DIR` inside a pod and looks for `<id>.jsonl` under every project.
 - **hermes:** a row with a parent is never a fresh chat in the folder rule (only `live_tip`
-  reaches it); `--in DIR` searches DIR; `-w` refuses; `-c NAME` is interactive.
+  reaches it); `--in DIR` (another folder) and `-w` refuse; `-c NAME` is interactive.
 - Changed expectations: `grok_refuses_what_it_cannot_prove` (no summary: none, was empty) and
   `qwen_falls_back_to_the_runtime_sidecar` (needs a transcript; without one: none, was empty).
+
+### v0.4.0 review round 2
+
+Tests `r2_01` to `r2_05` in `agents/tests/wave1.rs`, each failing first.
+
+- **One value rule** (`help.rs` `positionals` and `clean`): after a flag that takes a value,
+  the next word is its value unless it is a known flag of the agent. So `--resume -m x` keeps
+  `-m x` (and stays interactive), and `-i "-- fix bug"` or a literal `--` is dropped with `-i`.
+  A short cluster ending in a value flag with nothing attached (`-ym k2`, `-vq hello`) takes
+  the next word too, kept or dropped with the cluster.
+- **Fork switches:** `--fork=false` (yargs) is no fork; a value other than true/false refuses.
+- **hermes `--in DIR`** elsewhere refuses in the folder rule: rivals are pods in this pod's
+  folder, so a pod started in DIR would not count. An exact lease still works.
+- Changed expectations: `review_12` (`--in` elsewhere: none, was the DIR session). The
+  `QWEN_HELP` test fixture gained qwen's real `-y, --yolo` line (an unknown word after a bare
+  value flag is now that flag's value).

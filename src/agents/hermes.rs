@@ -178,6 +178,8 @@ fn by_folder(con: &Connection, pod: &PodView) -> Result<Option<Row>, FindError> 
     if has_flag(&pod.args, &["-w", "--worktree"]) {
         return Ok(None);
     }
+    // `--in DIR` elsewhere: cryopod's rivals are the pods in this pod's own folder, so a pod
+    // started in DIR would not count as one; refuse rather than take its session
     let folder = match named(&pod.args, &["--in"]) {
         Named::Absent => pod.cwd.clone(),
         Named::Id(dir) => clean_path(&Path::new(&pod.cwd).join(dir))
@@ -185,6 +187,9 @@ fn by_folder(con: &Connection, pod: &PodView) -> Result<Option<Row>, FindError> 
             .into_owned(),
         Named::Unnamed => return Ok(None),
     };
+    if folder != pod.cwd {
+        return Ok(None);
+    }
     // A row with a parent continues another session (compression, a fork): never a chat born
     // here. It is reached only through the chain of a session the pod is known to hold.
     let sql = "SELECT * FROM sessions WHERE cwd = ?1 AND started_at >= ?2 AND COALESCE(parent_session_id, '') = '' AND COALESCE(source, '') NOT IN ('oneshot', 'tool')";
