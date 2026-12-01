@@ -33,3 +33,16 @@ jobs:
         working-directory: tests/e2e
         env:
           CRYOPOD_BIN: ${{ github.workspace }}/target/release/cryopod
+      # Releases ship static musl binaries (goreleaser), so test that build too, not only gnu.
+      - name: Build the static musl binary (as released)
+        if: runner.os == 'Linux'
+        run: |
+          command -v musl-gcc >/dev/null || sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --target x86_64-unknown-linux-musl
+      - name: e2e against the musl binary
+        if: runner.os == 'Linux'
+        run: go test -count=1 ./...
+        working-directory: tests/e2e
+        env:
+          CRYOPOD_BIN: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/cryopod
