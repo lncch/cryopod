@@ -253,18 +253,11 @@ pub(crate) fn release_free_memory() {
 
 /// The local time zone's offset from UTC, in seconds, at `unix` seconds since the epoch.
 pub(crate) fn utc_offset(unix: i64) -> io::Result<i32> {
-    #[cfg_attr(
-        target_env = "musl",
-        expect(
-            deprecated,
-            reason = "libc notes musl's time_t will become 64-bit; try_from is right for both widths"
-        )
-    )]
-    let t = libc::time_t::try_from(unix).map_err(io::Error::other)?;
     let mut tm = MaybeUninit::<libc::tm>::zeroed();
-    // SAFETY: localtime_r is the thread-safe form: it reads `t` and writes one `tm` through the
-    // second pointer, both live locals; it keeps no pointer to either after it returns.
-    let r = unsafe { libc::localtime_r(&raw const t, tm.as_mut_ptr()) };
+    // time_t is i64 on every release target; a 32-bit target fails to compile, not misbehaves.
+    // SAFETY: localtime_r is the thread-safe form: it reads `unix` and writes one `tm` through
+    // the second pointer, both live locals; it keeps no pointer to either after it returns.
+    let r = unsafe { libc::localtime_r(&raw const unix, tm.as_mut_ptr()) };
     if r.is_null() {
         return Err(io::Error::last_os_error());
     }

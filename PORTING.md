@@ -460,7 +460,9 @@ footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080
   (`sys::clear_nonblocking`). If something sets it again mid-session, a stdin read that would
   block polls for input and reads again, and a screen write that would block polls for room and
   goes on (`sys::wait_ready`): no output is dropped and the pod does not hang up. Before this
-  fix the pod read `EAGAIN` as "terminal gone" and exited 129; Go's poller coped.
+  fix the pod read `EAGAIN` as "terminal gone" and exited 129; Go's poller coped. The flag stays
+  cleared after the pod exits (Go left it as found): the shell after the pod expects a blocking
+  terminal, and restoring a non-blocking one would only hand the problem back.
   Tests: `tests/pod.rs::pod_survives_a_non_blocking_terminal`,
   `pod::screen::tests::write_all_waiting_keeps_every_byte_on_a_full_non_blocking_fd`.
 - **Startup order.** The pod removes a dead pod's files under its own pid, binds the socket,
@@ -470,9 +472,9 @@ footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080
 - **Linux release binaries are static.** goreleaser builds `x86_64-unknown-linux-musl` and
   `aarch64-unknown-linux-musl` with cargo-zigbuild (`file`: "statically linked"), like v0.2.1's
   static Go binaries; the gnu builds needed glibc 2.30 or newer. `sys::release_free_memory`
-  calls `malloc_trim` only on glibc, so on musl it is a no-op. `sys::utc_offset` keeps
-  `time_t::try_from` with a musl-only `expect(deprecated)` (libc notes musl's `time_t` will change
-  width; `try_from` is right for both). The CI test job still builds
+  calls `malloc_trim` only on glibc, so on musl it is a no-op. `sys::utc_offset` passes
+  the `i64` straight to `localtime_r` without naming `time_t` (deprecated on musl): `time_t` is
+  `i64` on every release target, and a 32-bit target would fail to compile, not misbehave. The CI test job still builds
   natively (gnu) on ubuntu. Releasing needs `rustup target add x86_64-unknown-linux-musl
   aarch64-unknown-linux-musl` on the release Mac.
 - **Idle time uses the wall clock.** Key and output times are `SystemTime`; Go's `time.Since`
