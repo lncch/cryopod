@@ -37,6 +37,8 @@ pub(crate) struct Unsent {
     str_len: usize,
     line: Vec<u8>,
     sent: Vec<String>,
+    /// An edited line that still started like `/loop` or `/schedule` was submitted.
+    maybe_schedule: bool,
     state: State,
     /// CSI parameter bytes.
     params: Vec<u8>,
@@ -53,6 +55,7 @@ impl Unsent {
             str_len: 0,
             line: Vec::new(),
             sent: Vec::new(),
+            maybe_schedule: false,
             state: State::Ground,
             params: Vec::new(),
             skip: 0,
@@ -70,12 +73,18 @@ impl Unsent {
             )
     }
 
-    /// Clears the typed-text state. Lines already submitted stay in `take_sent`.
+    /// Clears the typed-text state and the parser. Lines already submitted stay in
+    /// `take_sent`. A thaw calls it, so an Esc left open before a freeze cannot eat the first
+    /// key after it.
     pub(crate) fn reset(&mut self) {
         self.count = 0;
         self.dirty = false;
         self.line_dirty = false;
         self.line.clear();
+        self.state = State::Ground;
+        self.params.clear();
+        self.skip = 0;
+        self.str_len = 0;
     }
 
     /// Returns lines submitted with Enter since the last call.
@@ -84,19 +93,41 @@ impl Unsent {
         std::mem::take(&mut self.sent)
     }
 
+    /// Whether an edited line (its exact text unknown, so `take_sent` gave "") still started
+    /// like `/loop` or `/schedule` (Tab-completed, or fixed with the arrow keys) since the last
+    /// call. A recalled history line shows no text at all and is not caught.
+    pub(crate) fn take_maybe_schedule(&mut self) -> bool {
+        std::mem::take(&mut self.maybe_schedule)
+    }
+
     fn unknown(&mut self) {
         self.dirty = true;
         self.line_dirty = true;
     }
 
     fn enter(&mut self) {
+        // `\` then Enter adds a line in the prompt (Claude Code); it sends nothing.
+        if self.line.last() == Some(&b'\\') {
+            self.line.pop();
+            self.add(b'\n');
+            return;
+        }
         let line = if self.line_dirty {
+            if looks_like_schedule(&self.line) {
+                self.maybe_schedule = true;
+            }
             String::new()
         } else {
             String::from_utf8_lossy(&self.line).into_owned()
         };
         self.sent.push(line);
         self.reset();
+    }
+
+    /// A line break typed into the prompt (Alt+Enter, Ctrl+J): text stays unsent.
+    fn newline(&mut self) {
+        self.count += 1;
+        self.add(b'\n');
     }
 
     fn backspace(&mut self) {
@@ -154,6 +185,12 @@ impl Unsent {
                 self.unknown();
                 self.state = State::Ss3;
             }
+            // Alt+Enter, and Shift+Enter as /terminal-setup maps it: a line break, not a send.
+            // (Esc then Enter with nothing between parses the same; it stays pending, the safe side.)
+            b'\r' => {
+                self.state = State::Ground;
+                self.newline();
+            }
             0x1b => {}
             _ => {
                 self.state = State::Ground;
@@ -190,12 +227,20 @@ impl Unsent {
         match c {
             0x1b => self.state = State::Esc,
             b'\r' => self.enter(),
-            0x03 | 0x15 => self.reset(),
+            0x03 => self.reset(),
+            // Ctrl+U clears the cursor's line only: the whole draft just when it is one known
+            // line with the cursor at its end.
+            0x15 if !self.dirty && !self.line.contains(&b'\n') && self.line.len() < MAX_LINE => {
+                self.reset();
+            }
             0x7f | 0x08 => self.backspace(),
-            // Tab, history, paste, yank: unseen text.
-            0x09 | 0x12 | 0x16 | 0x19 => self.unknown(),
+            // Tab, history, paste, yank: unseen text. Cursor keys (Ctrl+A/B/E/F/P/N), edit
+            // keys (Ctrl+D/K/T/W/_) and the other Ctrl+U: the text and cursor are not known.
+            0x09 | 0x12 | 0x16 | 0x19 | 0x01 | 0x02 | 0x04 | 0x05 | 0x06 | 0x0b | 0x0e | 0x10
+            | 0x14 | 0x15 | 0x17 | 0x1f => self.unknown(),
             // Ctrl+J is a newline in the prompt.
-            0x20..=0x7e | 0xc0..=0xff | b'\n' => {
+            b'\n' => self.newline(),
+            0x20..=0x7e | 0xc0..=0xff => {
                 self.count += 1;
                 self.add(c);
             }
@@ -248,6 +293,17 @@ impl Unsent {
     }
 }
 
+/// Whether a line's known bytes start like `/loop` or `/schedule`: the first word is at least
+/// `/lo` or `/sc` and fits one of them (`/lo` Tab-completed) or extends it (`/loop5m`).
+fn looks_like_schedule(line: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(line);
+    let word = text.split_whitespace().next().unwrap_or("");
+    word.len() >= 3
+        && ["/loop", "/schedule"]
+            .iter()
+            .any(|cmd| cmd.starts_with(word) || word.starts_with(cmd))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,7 +349,7 @@ mod tests {
             (b"\x1b]abc", true),
             (b"\x1b]abcxyz\r", false),
             (b"\x1bPabc\x03", false),
-            (b"\x1b\r", false),
+            (b"\x1b\r", true),
             (b"\x1bx", true),
             (b"\x1b[12", true),
             (b"\x1b[", true),
@@ -303,6 +359,16 @@ mod tests {
             (b"\x1b_Gi=31;OKhi", true),
             (b"\x1b_Gi=31;OK\rhi", true),
             (b"\x1b^pm\x1b\\\x1bXsos\x1b\\", false),
+            // Alt+Enter (and Shift+Enter after /terminal-setup) and \ + Enter add a line
+            (b"ab\x1b\r", true),
+            (b"ab\\\r", true),
+            (b"ab\\\x1b[13u", true),
+            // Ctrl+U clears only the cursor's line of a draft with several lines
+            (b"ab\ncd\x15", true),
+            // cursor keys (Ctrl+A/B/E/F) and edit keys (Ctrl+K/W/D/T/_): unseen effect
+            (b"abc\x01\x7f\x7f\x7f", true),
+            (b"abc\x02\x7f\x7f\x7f", true),
+            (b"abc\x17", true),
         ];
         raw.into_iter().map(|(b, w)| (b.to_vec(), w)).collect()
     }
@@ -373,6 +439,8 @@ mod tests {
             ("a\tb\r", vec![""]),
             ("\x1b[?1;2$y/x\r", vec!["/x"]),
             ("\x1b[I/loop\x1b[O\r", vec!["/loop"]),
+            ("ab\\\rcd\r", vec!["ab\ncd"]),
+            ("ab\x1b\rcd\r", vec!["ab\ncd"]),
         ];
         for (input, want) in cases {
             let mut u = Unsent::new();
@@ -422,5 +490,47 @@ mod tests {
         u.feed(b"\x1b");
         u.feed(b"/loop 5m x\r");
         assert_eq!(u.take_sent(), vec!["/loop 5m x"]);
+    }
+
+    /// An edited line (arrows, Tab) is not known exactly, but one that still starts like
+    /// `/loop` or `/schedule` may start a loop, so the pod must not freeze it away.
+    #[test]
+    fn edited_schedule_lines_are_flagged() {
+        let cases: Vec<(&[u8], bool)> = vec![
+            (b"/loop 5m x\x1b[D\x1b[Cy\r", true),
+            (b"/lo\t 5m check\r", true),
+            (b"/sch\t daily\r", true),
+            (b"hello\x1b[Dx\r", false),
+            (b"/status\x1b[D\r", false),
+            (b"/loop 5m x\r", false), // exact: take_sent reports it
+        ];
+        for (input, want) in cases {
+            let mut u = Unsent::new();
+            u.feed(input);
+            assert_eq!(
+                u.take_maybe_schedule(),
+                want,
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+            assert!(!u.take_maybe_schedule(), "second take");
+            let mut s = split_feed(input);
+            assert_eq!(
+                s.take_maybe_schedule(),
+                want,
+                "split {:?}",
+                String::from_utf8_lossy(input)
+            );
+        }
+    }
+
+    /// A thaw resets the tracker; a lone Esc before the freeze must not eat the first key.
+    #[test]
+    fn reset_returns_to_ground() {
+        let mut u = Unsent::new();
+        u.feed(b"\x1b");
+        u.reset();
+        u.feed(b"[a\r");
+        assert_eq!(u.take_sent(), vec!["[a"]);
     }
 }
