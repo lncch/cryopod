@@ -602,3 +602,19 @@ Tests `r2_01` to `r2_05` in `agents/tests/wave1.rs`, each failing first.
 - Changed expectations: `review_12` (`--in` elsewhere: none, was the DIR session). The
   `QWEN_HELP` test fixture gained qwen's real `-y, --yolo` line (an unknown word after a bare
   value flag is now that flag's value).
+
+### v0.4.0 review round 3 (final)
+
+Tests `r3_01` to `r3_03` in `agents/tests/wave1.rs`, each failing first.
+
+- **Value rule by shape** (`help.rs` `is_value`): after a flag that takes a value, the next
+  word is its value unless it looks like a flag (`-x`, `-xyz`, `--long`, `--long=v`) or is
+  exactly `--`, which ends the options. This replaces round 2's "known flag of the agent"
+  test, which ate `--`, short clusters (`-vm gpt-4`) and switches missing from a flag table
+  (Hermes' `--yolo`, yargs `--no-yolo`). "-- fix bug", "- hello", `-5` and paths are values.
+- **Fork switches:** `--fork false`, `--no-fork` (and `--no-cloud-fork`, `--no-fork-session`)
+  are off, `--fork true` is on, and the last one given wins.
+- **Rivals:** a `hermes --in DIR` pod counts as a rival in every folder, since its pod file
+  records only its own cwd.
+- Changed expectation: `r2_05`, `qwen -i -- -m x` now resumes as `qwen --resume SID` (`--`
+  ends the options), not `qwen -m x --resume SID`.

@@ -46,13 +46,17 @@ pub(crate) struct PodView {
 }
 
 /// The other pods of `agent` in `cwd` among `pods` (pod `me` left out). Claude's session id is
-/// exact, so its pods need none.
+/// exact, so its pods need none. A `hermes --in DIR` pod works in DIR, which its pod file does
+/// not record, so it counts in every folder.
 pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32) -> Vec<Rival> {
     if agent == "claude" {
         return Vec::new();
     }
     pods.iter()
-        .filter(|o| o.id != me && o.agent == agent && o.cwd == cwd)
+        .filter(|o| {
+            let elsewhere = agent == "hermes" && has_flag(&o.args, &["--in"]);
+            o.id != me && o.agent == agent && (o.cwd == cwd || elsewhere)
+        })
         .map(|o| Rival {
             id: o.id,
             // unknown start: it may predate any session
@@ -437,8 +441,7 @@ fn has_flag(args: &[String], names: &[&str]) -> bool {
         .any(|a| names.contains(&flag_name(a)) || in_cluster(a, names))
 }
 
-/// What a boolean switch like `--fork` says: given bare or `=true`, absent or `=false`, or with
-/// another value (or both ways), which names nothing for sure.
+/// What a boolean switch like `--fork` says: on, off, or a value that names nothing for sure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Switch {
     Off,
@@ -446,27 +449,40 @@ enum Switch {
     Unclear,
 }
 
-/// Reads the switches `names` before `--` (yargs accepts `--fork=false`).
+/// Reads the switches `names` before `--` as yargs does: `--fork`, `--fork true`, `--fork=true`
+/// are on; `--fork false`, `--fork=false` and `--no-fork` are off; the last one given wins.
 fn switch(args: &[String], names: &[&str]) -> Switch {
-    let mut out: Option<Switch> = None;
-    for a in before_dashes(args) {
+    let mut out = Switch::Off;
+    let mut words = before_dashes(args).iter().peekable();
+    while let Some(a) = words.next() {
         let (name, val) = a
             .split_once('=')
             .map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
+        let negated = name
+            .strip_prefix("--no-")
+            .is_some_and(|n| names.iter().any(|x| x.strip_prefix("--") == Some(n)));
+        if negated {
+            out = if val.is_none() {
+                Switch::Off
+            } else {
+                Switch::Unclear
+            };
+            continue;
+        }
         if !names.contains(&name) {
             continue;
         }
-        let s = match val {
-            None | Some("true") => Switch::On,
+        out = match val {
+            Some("true") => Switch::On,
             Some("false") => Switch::Off,
             Some(_) => Switch::Unclear,
+            None => match words.next_if(|w| *w == "true" || *w == "false") {
+                Some(w) if w == "false" => Switch::Off,
+                _ => Switch::On,
+            },
         };
-        out = Some(match out {
-            Some(o) if o != s => Switch::Unclear,
-            _ => s,
-        });
     }
-    out.unwrap_or(Switch::Off)
+    out
 }
 
 /// What `args` say about a group of flags that name a session (like `-r`, `--resume`).

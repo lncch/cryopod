@@ -1477,7 +1477,7 @@ fn r2_04_bare_value_flag_before_a_flag_is_still_interactive() {
 }
 
 /// r2 #5: a dropped prompt flag takes its value even when the value starts with `-` (or is a
-/// literal `--`); only a known flag of the agent is not a value.
+/// literal `--` until round 3, where `--` ends the options); a flag is not a value.
 #[test]
 fn r2_05_dropped_prompt_flag_takes_a_dash_value() {
     let sid = info("SID");
@@ -1509,9 +1509,13 @@ fn r2_05_dropped_prompt_flag_takes_a_dash_value() {
         ),
         ["opencode", "-m", "a/b", "-s", "SID"]
     );
+    // round 3: a literal `--` is never a value; it ends the options, so nothing after it is kept
+    assert_eq!(
+        qwen().resume_argv("qwen", &strings(&["-i", "--", "-m", "x"]), &sid),
+        ["qwen", "--resume", "SID"]
+    );
     for args in [
-        &["-i", "--", "-m", "x"][..],
-        &["-i", "- hello", "-m", "x"],
+        &["-i", "- hello", "-m", "x"][..],
         &["-i", "-- fix bug", "-m", "x"],
     ] {
         assert_eq!(
@@ -1527,6 +1531,187 @@ fn r2_05_dropped_prompt_flag_takes_a_dash_value() {
     // #9 still holds: `-m` is a known flag, so a bare --resume takes nothing
     assert_eq!(
         qwen().resume_argv("qwen", &strings(&["--resume", "-m", "x"]), &sid),
+        ["qwen", "-m", "x", "--resume", "SID"]
+    );
+}
+
+// ---- review round 3 ----
+
+/// r3 #1: pod A runs `hermes --in /other` from /w, pod B runs `hermes` in /other. A's real
+/// folder is not in its pod file, so A must count as B's rival, or B takes A's session.
+#[test]
+fn r3_01_hermes_pod_with_in_is_a_rival_in_every_folder() {
+    let t = now();
+    let pod = |id, cwd: &str, args: &[&str], started: SystemTime| crate::state::Pod {
+        id,
+        agent: "hermes".into(),
+        cwd: cwd.into(),
+        args: strings(args),
+        started: Some(started.into()),
+        ..crate::state::Pod::default()
+    };
+    let pods = [
+        pod(1, "/other", &[], t),
+        pod(2, "/w", &["--in", "/other"], t + Duration::from_secs(1)),
+        pod(3, "/w", &["--in=/x"], t),
+        pod(4, "/w", &[], t),
+    ];
+    let ids: Vec<i32> = super::super::rivals(&pods, "hermes", "/other", 1)
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [2, 3],
+        "pods with --in count everywhere; a plain pod in /w does not"
+    );
+    // the reviewer's sequence: A's session s-A (cwd /other) is born after both pods started
+    let home = TempDir::new();
+    hermes_db(
+        home.path(),
+        &[(
+            "s-A",
+            "cli",
+            "/other",
+            now_secs() + 2.0,
+            None,
+            None,
+            None,
+            2,
+            "",
+        )],
+    );
+    let b = PodView {
+        cwd: "/other".into(),
+        rivals: super::super::rivals(&pods, "hermes", "/other", 1),
+        ..pod_of(&home, 4242)
+    };
+    assert!(ambiguous(&hermes().find(&b)), "pod B took pod A's session");
+}
+
+/// r3 #2: yargs reads `--fork false` and `--no-fork` as off; the last one wins.
+#[test]
+fn r3_02_fork_switch_values_negations_and_last_wins() {
+    let k = kilo(Path::new(""));
+    let o = OpenCode::new(Path::new(""), Path::new(""));
+    let both: [&dyn Agent; 2] = [&k, &o];
+    for a in both {
+        for off in [
+            &["--fork", "false"][..],
+            &["--no-fork"],
+            &["--fork", "--no-fork"],
+            &["--no-fork", "--fork=false"],
+        ] {
+            let mut args = vec!["-s", "ses_orig"];
+            args.extend_from_slice(off);
+            assert_eq!(
+                a.recorded_id(&strings(&args)).as_deref(),
+                Some("ses_orig"),
+                "{} {args:?}",
+                a.name()
+            );
+            let mut cont = vec!["-c"];
+            cont.extend_from_slice(off);
+            assert!(a.resumes_unnamed(&strings(&cont)), "{} {cont:?}", a.name());
+        }
+        for on in [&["--fork", "true"][..], &["--no-fork", "--fork"]] {
+            let mut args = vec!["-s", "ses_orig"];
+            args.extend_from_slice(on);
+            assert!(
+                names_none(a, &args) && !a.resumes_unnamed(&strings(&args)),
+                "{} {args:?}",
+                a.name()
+            );
+        }
+    }
+    assert!(k.resumes_unnamed(&strings(&["-c", "--no-cloud-fork"])));
+    assert!(k.resumes_unnamed(&strings(&["-c", "--cloud-fork", "false"])));
+    for args in [
+        &["-r", UUID, "--fork-session", "false"][..],
+        &["-r", UUID, "--no-fork-session"],
+    ] {
+        assert_eq!(
+            qwen().recorded_id(&strings(args)).as_deref(),
+            Some(UUID),
+            "qwen {args:?}"
+        );
+        assert_eq!(
+            grok().recorded_id(&strings(args)).as_deref(),
+            Some(UUID),
+            "grok {args:?}"
+        );
+    }
+}
+
+/// r3 #3-#5: after a value flag the next word is its value unless it is a flag by syntax
+/// (`-x`, `-xyz`, `--long`, `--long=v`) or exactly `--`, which ends the options.
+#[test]
+fn r3_03_value_rule_is_syntactic_and_double_dash_ends_options() {
+    let sid = info("SID");
+    let c = super::with_help(super::claude(), |a| &mut a.0, super::CLAUDE_HELP, "claude");
+    assert_eq!(
+        c.resume_argv("claude", &strings(&["-r", "--", "--fix"]), &sid),
+        ["claude", "--resume", "SID"]
+    );
+    assert_eq!(
+        grok().resume_argv("grok", &strings(&["-r", "--", "--fix"]), &sid),
+        ["grok", "--resume", "SID"]
+    );
+    let h = hermes();
+    let cases: [(&[&str], &[&str]); 4] = [
+        (
+            &["chat", "-c", "--", "foo"],
+            &["hermes", "chat", "--resume", "SID"],
+        ),
+        (
+            &["chat", "-c", "-vm", "gpt-4"],
+            &["hermes", "chat", "-vm", "gpt-4", "--resume", "SID"],
+        ),
+        (
+            &["-c", "-vp", "coder"],
+            &["hermes", "-vp", "coder", "--resume", "SID"],
+        ),
+        (
+            &["chat", "-c", "--yolo"],
+            &["hermes", "chat", "--yolo", "--resume", "SID"],
+        ),
+    ];
+    for (args, want) in cases {
+        assert_eq!(
+            h.resume_argv("hermes", &strings(args), &sid),
+            want,
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        h.resume_argv("hermes", &strings(&["-c", "--tui"]), &sid),
+        ["hermes", "--tui", "--resume", "SID"]
+    );
+    let q = qwen();
+    assert!(
+        !q.interactive(&strings(&["--resume", "--", "--fix"])),
+        "a prompt after -- is one-shot"
+    );
+    assert_eq!(
+        q.resume_argv("qwen", &strings(&["--resume", "--", "--fix"]), &sid),
+        ["qwen", "--resume", "SID"]
+    );
+    assert!(q.interactive(&strings(&["--resume", "-ym", "qwen3-coder"])));
+    assert_eq!(
+        q.resume_argv("qwen", &strings(&["--resume", "-ym", "qwen3-coder"]), &sid),
+        ["qwen", "-ym", "qwen3-coder", "--resume", "SID"]
+    );
+    assert_eq!(
+        q.resume_argv("qwen", &strings(&["--resume", "--no-yolo"]), &sid),
+        ["qwen", "--no-yolo", "--resume", "SID"]
+    );
+    assert_eq!(
+        kimi().resume_argv("kimi", &strings(&["-S", "-ym", "k2"]), &sid),
+        ["kimi", "-ym", "k2", "-S", "SID"]
+    );
+    // values that only look like flags: negative numbers, paths, prompts
+    assert_eq!(
+        q.resume_argv("qwen", &strings(&["-i", "-5", "-m", "x"]), &sid),
         ["qwen", "-m", "x", "--resume", "SID"]
     );
 }
