@@ -186,7 +186,7 @@ ended and the run repeated in live9.)
 
 ## `adopt --dry-run` on the owner's real herdr panes (dry run only)
 
-Verdict lines: 17 herdr panes, all `skipped`: 12 "already under a pod", 2 "the agent is busy",
+Verdict lines: 17 herdr panes, all `skipped`: 14 "already under a pod", 2 "the agent is busy",
 1 "Remote Control is on (a phone or browser may be attached); run /remote-control and disconnect
 first", and one plain tab "not safe now, session id unknown". Nothing was adopted. Full output:
 `/private/tmp/claude-501/r9/adopt.out`. PASS (no crash, reasons match the v0.2 wording).
