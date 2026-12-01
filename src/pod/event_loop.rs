@@ -65,7 +65,7 @@ pub(super) struct Facts {
 }
 
 /// Touches no loop state, so it can run on any thread.
-fn gather(agent: &dyn Agent, p: &Pod, generation: u64) -> Facts {
+fn gather(agent: &dyn Agent, p: &Pod, generation: u64, typed: Option<SystemTime>) -> Facts {
     let found = procs::snapshot_for_pod(&agents::names()).map(|t| {
         let view = PodView {
             child: p.child,
@@ -82,6 +82,7 @@ fn gather(agent: &dyn Agent, p: &Pod, generation: u64) -> Facts {
                 p.id,
             ),
             unknown_resume: agent.resumes_unnamed(&p.args),
+            typed,
         };
         let info = agent.find(&view);
         (t, info)
@@ -127,6 +128,8 @@ pub(super) struct Loop {
     generation: u64,
     unsent: Unsent,
     last_key: Option<SystemTime>,
+    /// The first key sent to this agent run (reset on every start).
+    first_key: Option<SystemTime>,
     schedule_pending: bool,
     /// After a thaw, keys wait in `queue` until the agent is ready.
     waking: bool,
@@ -178,6 +181,7 @@ impl Loop {
             generation: 0,
             unsent: Unsent::new(),
             last_key: None,
+            first_key: None,
             schedule_pending: false,
             waking: false,
             queue: Vec::new(),
@@ -346,6 +350,7 @@ impl Loop {
         self.p.child = p.pid;
         self.p.started = Some(screen::local(SystemTime::now()));
         self.p.args = args.to_vec();
+        self.first_key = None;
         self.p.sid.clear();
         self.p.frozen_at = None;
         self.p.resume.clear();
@@ -387,6 +392,7 @@ impl Loop {
 
     fn send(&mut self, b: Vec<u8>) {
         self.last_key = Some(SystemTime::now());
+        self.first_key.get_or_insert(SystemTime::now());
         // A freeze's SIGTERM is out and the agent may exit any moment: keys sent to it now
         // would be lost. Hold them; the exit thaws with them, or they go out once the wait
         // expires with the agent still running (freeze_pending flushes them, in order).
@@ -639,10 +645,11 @@ impl Loop {
     /// event: for a tick, or for the control request `reply` carries.
     fn gather_in_background(&self, control: Option<(Request, Sender<Reply>)>) {
         let (agent, p, generation) = (Arc::clone(&self.agent), self.p.clone(), self.generation);
+        let typed = self.first_key;
         let (tx, delay) = (self.sinks.events.clone(), self.set.test_gather_delay);
         thread::spawn(move || {
             thread::sleep(delay);
-            let f = gather(&*agent, &p, generation);
+            let f = gather(&*agent, &p, generation, typed);
             let _ = tx.send(match control {
                 None => Event::Facts(f),
                 Some((req, reply)) => Event::ControlFacts(req, reply, f),

@@ -18,6 +18,7 @@ use super::*;
 use crate::testutil::{env_lock, write_exe, TempDir};
 
 mod wave1;
+mod wave2;
 
 const CLAUDE_HELP: &str = "Usage: claude [options] [command] [prompt]
 
@@ -102,6 +103,7 @@ fn pod(home: Option<&Path>) -> PodView {
         args: Vec::new(),
         recorded: None,
         home: home.map(Path::to_path_buf),
+        typed: Some(now()),
     }
 }
 

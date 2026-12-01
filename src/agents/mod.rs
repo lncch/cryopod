@@ -43,19 +43,26 @@ pub(crate) struct PodView {
     pub(crate) rivals: Vec<Rival>,
     /// The agent was told to resume a session by position (`--last`, `latest`, `-c`).
     pub(crate) unknown_resume: bool,
+    /// When the user first typed into this agent run; `None`: not yet, or unknown (an
+    /// adopted pane). A session the agent writes only on a prompt cannot be the pod's if it
+    /// was born before then: it is another run's, like a one-shot `crush run` in a script.
+    pub(crate) typed: Option<SystemTime>,
 }
 
 /// The other pods of `agent` in `cwd` among `pods` (pod `me` left out). Claude's session id is
-/// exact, so its pods need none. A `hermes --in DIR` pod works in DIR, which its pod file does
-/// not record, so it counts in every folder.
+/// exact, so its pods need none. Crush and auggie keep sessions per project (the nearest
+/// `.crush`, the git root), so a pod anywhere in the same project is a rival. A pod started
+/// with a flag that moves its folder or store (`hermes --in DIR`, `crush -D DIR`) works where
+/// its pod file does not say, so it counts in every folder.
 pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32) -> Vec<Rival> {
     if agent == "claude" {
         return Vec::new();
     }
+    let here = scope(agent, cwd);
     pods.iter()
         .filter(|o| {
-            let elsewhere = agent == "hermes" && has_flag(&o.args, &["--in"]);
-            o.id != me && o.agent == agent && (o.cwd == cwd || elsewhere)
+            let elsewhere = has_flag(&o.args, elsewhere_flags(agent));
+            o.id != me && o.agent == agent && (elsewhere || scope(agent, &o.cwd) == here)
         })
         .map(|o| Rival {
             id: o.id,
@@ -64,6 +71,45 @@ pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32) -> Vec<Rival
             sid: o.sid.clone(),
         })
         .collect()
+}
+
+/// The flags after which `agent` works in, or keeps its sessions in, another folder than the
+/// pod's own. Their adapters refuse such a pod; as a rival it counts everywhere.
+fn elsewhere_flags(agent: &str) -> &'static [&'static str] {
+    match agent {
+        "hermes" => &["--in"],
+        "crush" => &["-c", "--cwd", "-D", "--data-dir"],
+        "auggie" => &[
+            "-w",
+            "--workspace-root",
+            "--session-dir",
+            "--worktree",
+            "--discover-workspaces",
+            "--augment-cache-dir",
+        ],
+        "cursor-agent" => &["--workspace", "-w", "--worktree"],
+        "droid" => &["--cwd", "-w", "--worktree", "--worktree-dir"],
+        _ => &[],
+    }
+}
+
+/// The folder whose sessions `agent` in `cwd` shares a store with.
+fn scope(agent: &str, cwd: &str) -> PathBuf {
+    match agent {
+        "crush" => nearest(cwd, |d| d.join(".crush").is_dir()),
+        "auggie" => nearest(cwd, |d| d.join(".git").exists()),
+        _ => PathBuf::from(cwd),
+    }
+}
+
+/// The nearest folder from `cwd` up that passes `holds`; `cwd` itself when none does.
+fn nearest(cwd: &str, holds: impl Fn(&Path) -> bool) -> PathBuf {
+    let start = Path::new(cwd);
+    start
+        .ancestors()
+        .find(|d| holds(d))
+        .unwrap_or(start)
+        .to_path_buf()
 }
 
 /// Another live pod of the same agent in the same folder, as its pod file shows it.
@@ -166,7 +212,15 @@ pub(crate) trait Agent: Send + Sync {
 
 pub(crate) fn names() -> [&'static str; 9] {
     [
-        "claude", "codex", "gemini", "opencode", "grok", "kilo", "qwen", "kimi", "hermes",
+        "claude",
+        "codex",
+        "gemini",
+        "opencode",
+        "grok",
+        "kilo",
+        "qwen",
+        "kimi",
+        "hermes",
     ]
 }
 
@@ -547,6 +601,13 @@ fn uuid_resume(args: &[String], session_id: &[&str], resume: &[&str]) -> (Option
 }
 
 impl PodView {
+    /// For an agent that writes a session only on a prompt: the earliest birth of a session
+    /// this pod wrote, the first key typed (with the usual slack); `None` before it. When the
+    /// pod's args hold a first prompt, the adapter uses the start instead.
+    fn typed_since(&self) -> Option<SystemTime> {
+        self.typed.map(born_after)
+    }
+
     /// The agent's pid, then every pid under it.
     fn pids(&self) -> impl Iterator<Item = i32> + '_ {
         std::iter::once(self.child).chain(self.child_tree.iter().copied())

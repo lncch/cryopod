@@ -154,6 +154,28 @@ pub(crate) struct Adopter {
     exit_wait: Duration,
 }
 
+/// What `adapter` may know about an agent running in `pane` that cryopod did not start.
+fn pane_view(adapter: &dyn Agent, pane: &Pane, table: &Table, args: &[String]) -> PodView {
+    PodView {
+        child: pane.pid,
+        child_tree: table.descendants(pane.pid),
+        cwd: pane.cwd.clone(),
+        started: procs::start_time(table, pane.pid).unwrap_or(UNIX_EPOCH),
+        recorded: adapter.recorded_id(args),
+        home: None,
+        rivals: agents::rivals(
+            &state::list().unwrap_or_default(),
+            adapter.name(),
+            &pane.cwd,
+            0,
+        ),
+        unknown_resume: adapter.resumes_unnamed(args),
+        // what was typed before cryopod adopted the pane is unknown
+        typed: None,
+        args: args.to_vec(),
+    }
+}
+
 impl Adopter {
     pub(crate) fn real() -> Adopter {
         Adopter {
@@ -297,22 +319,7 @@ impl Adopter {
             return cand.skipped(Skip::other("agent not supported or not on PATH"));
         };
         let args: Vec<String> = pane.argv.iter().skip(1).cloned().collect();
-        let view = PodView {
-            child: pane.pid,
-            child_tree: table.descendants(pane.pid),
-            cwd: pane.cwd.clone(),
-            started: procs::start_time(table, pane.pid).unwrap_or(UNIX_EPOCH),
-            recorded: adapter.recorded_id(&args),
-            home: None,
-            rivals: agents::rivals(
-                &state::list().unwrap_or_default(),
-                adapter.name(),
-                &pane.cwd,
-                0,
-            ),
-            unknown_resume: adapter.resumes_unnamed(&args),
-            args: args.clone(),
-        };
+        let view = pane_view(&*adapter, pane, table, &args);
         let info = match (self.find_info)(&*adapter, &view) {
             Err(e @ FindError::Ambiguous(_)) => {
                 return cand.skipped(Skip::other(format!("session id ambiguous: {e}")));
