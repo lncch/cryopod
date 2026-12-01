@@ -4,33 +4,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"fmt"
-	"os"
-	"runtime"
-
-	"golang.org/x/sys/unix"
 )
 
-// argv returns the exact argv of pid (copied from internal/procs so this module stands alone).
-func argv(pid int) ([]string, error) {
-	if runtime.GOOS == "darwin" {
-		b, err := unix.SysctlRaw("kern.procargs2", pid)
-		if err != nil {
-			return nil, err
-		}
-		return parseProcargs(b)
-	}
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		return nil, err
-	}
-	b = bytes.TrimSuffix(b, []byte{0})
-	var out []string
-	for _, s := range bytes.Split(b, []byte{0}) {
-		out = append(out, string(s))
-	}
-	return out, nil
-}
+// argv(pid) returns the exact argv of pid. It lives in procsutil_darwin.go
+// (kern.procargs2) and procsutil_linux.go (/proc/<pid>/cmdline), split by
+// platform as in v0.2.1's internal/procs, so this module stands alone.
 
 // parseProcargs reads kern.procargs2: int32 argc, exec path, NUL padding, then
 // argc NUL-terminated strings. The kernel pads path+NUL to a multiple of 8 bytes.
