@@ -4,8 +4,10 @@ Each port task adds its part here. Spec: `docs/superpowers/specs/2026-12-01-cryo
 
 ## Footprint (bench/footprint.sh)
 
-`bench/footprint.sh <binary>`: private tmux server, e2e fake agent as the idle child, 20 s idle,
-`phys_footprint` of the pod process (found by its executable), 3 runs, median.
+`bench/footprint.sh <binary>`: private tmux server, e2e fake agent as the idle child,
+`phys_footprint` of the pod process (found by its executable), 3 runs, median. Until Task 7's
+review it read once at 20 s idle. Since then it runs the pod with `CRYOPOD_TICK=5s` and reads
+at 20 s and at 60 s (steady state, 11 or more ticks); the gated number is the 60 s median.
 
 | Binary | Runs (KB) | Median | Binary size |
 |---|---|---|---|
@@ -14,9 +16,20 @@ Each port task adds its part here. Spec: `docs/superpowers/specs/2026-12-01-cryo
 | Rust 0.3.0-dev, Task 7 draft whose first tick fired at start (one `ps` snapshot + claude Find inside the window; worst case after a gather) | 2512, 2480, 2464 | 2480 KB | about 1.6 MB |
 | Go v0.2.1 (`go build .`, full pod) | 8576, 8496, 8576 | 8576 KB | 10,962,338 B (unstripped) |
 
+Steady-state bench (5 s tick; 20 s and 60 s reads):
+
+| Binary | 20 s runs (KB) | 60 s runs (KB) | 20 s median | **60 s median (gated)** | Processes on the machine |
+|---|---|---|---|---|---|
+| Task 7 commit 8c6cef8 (full `ps` table each tick, no memory release) | 2352, 2752, 2432 | 2848, 3008, 3040 | 2432 KB | 3008 KB | 627 |
+| Task 7 review fix (slim streamed `ps` table + `malloc_zone_pressure_relief` after each gather) | 2432, 2064, 2064 | 2304, 2496, 2464 | 2064 KB | **2464 KB** | 673 |
+
 Measured 2026-12-01 on the owner's Mac. Task 2's pod lacked the socket, ticker and state file;
-Task 7's has them all. Gate (at most 3072 KB): pass, also in the worst case after a gather. The
-bench's 20 s idle is shorter than the 30 s tick, so its median shows a pod before its first gather.
+Task 7's has them all. The first Task 7 row read the pod before its first 30 s tick, so it
+showed no gather; reviewers measured 3.4 to 3.8 MB in steady state with fast ticks (memory the
+allocator kept after each gather's process table: vmmap "Malloc Small (empty)" about 1 MB).
+The review fix (see "Pod memory per tick" in the Task 7 section) brings the steady state under
+the gate (at most 3072 KB). A longer check (2 s tick, 200 s, 666 processes): awake pod flat at
+2688-2896 KB, frozen pod 1744 KB; vmmap still shows about 0.5 MB of empty small-zone pages.
 
 ## API mapping (Task 2)
 
@@ -301,8 +314,22 @@ reference, transcript activity, epoch fallback, frozen reason strings, `ago`). G
 | (new) | `pod::tests::go_durations`, `event_loop::tests::{focus_sequences_are_removed_in_order, secs_saturates_like_go}`, `screen::tests::local_matches_the_c_library_offset`, `cli::list::tests::zero_idle_time_shows_a_question_mark`, `cli::tests::first_chars_counts_characters_not_bytes` |
 | `pod.go` loop behavior (q window, wake keys, pending freeze, focus, slow tick, socket thaw, auto-freeze, refusals) | the Go e2e suite `tests/e2e` (black box, against the release binary) |
 
+### Pod memory per tick (review fix)
+
+- The pod's process table comes from `procs::snapshot_for_pod(names)`: `ps` is read line by
+  line from its pipe (one reused line buffer), every row keeps its numbers (tree, memory,
+  ancestors for the self check), and only shells and agents keep `comm` and `args`, the only
+  text the checks read. `procs::snapshot` (full text) stays for adopt.
+- After each gather's facts are dropped (tick or control request), `sys::release_free_memory`
+  calls `malloc_zone_pressure_relief(NULL, 0)` on macOS and `malloc_trim(0)` on Linux glibc
+  (no-op elsewhere), so pages freed by the table do not stay dirty in the footprint.
+
 ### Deliberate differences
 
+- **Panic epilogue.** `panic = "abort"` skips the pod's cleanup, so a pod panic hook (run before
+  the terminal restore) writes `ESC[?1004l` when focus reporting is on (Go's deferred focusOff)
+  and removes the pod file and socket (Go's deferred `state.Remove`); `list` would also remove
+  the files of a dead pod.
 - **Channels.** Go's `select` over several channels is one `mpsc` channel plus `recv_timeout`
   for the q window and the 50 ms wake poll. While the loop is busy (a freeze's 20 s wait),
   stdin chunks and ticks queue without bound; Go buffered 64 chunks and dropped ticks. A queued
@@ -330,7 +357,7 @@ reference, transcript activity, epoch fallback, frozen reason strings, `ago`). G
   for non-negative values; anything else falls back to the default, as in Go.
 - **`list --json`** inherits Task 4's difference: Go escaped `<`, `>`, `&` in strings.
 - **Dead-code expectations** were removed from `config`, `state`, `agents`, `procs`, `safety`
-  and `unsent`. What still waits for adopt (Task 8): `procs::{argv, exec_path, start_time}`,
+  and `unsent`. What still waits for adopt (Task 8): `procs::{snapshot, argv, exec_path, start_time}`,
   `procs/argv.rs` readers, `sys::procargs2`; Go's unused state API: `state::{pods_dir, load}`.
 
 ### Preserved quirks

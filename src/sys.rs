@@ -204,6 +204,29 @@ pub(crate) fn restore_on_panic() {
     }));
 }
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    /// libmalloc: returns free pages of `zone` (null: every zone) to the system, down to
+    /// `goal` bytes in use (0: as many as it can). Returns the bytes released.
+    fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t) -> libc::size_t;
+}
+
+/// Hands memory the allocator keeps after `free` back to the system. A pod's tick builds and
+/// drops a process table; without this the freed pages stay dirty in the pod's footprint.
+pub(crate) fn release_free_memory() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: a null zone means all zones, which libmalloc documents; the call takes no locks
+    // of ours and touches no memory we own.
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: glibc's malloc_trim takes a padding size and only works on its own heap.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// The local time zone's offset from UTC, in seconds, at `unix` seconds since the epoch.
 pub(crate) fn utc_offset(unix: i64) -> io::Result<i32> {
     let t = libc::time_t::try_from(unix).map_err(io::Error::other)?;

@@ -463,20 +463,42 @@ fn pod_forwards_sigterm_and_exits_143() {
     assert!(is_cooked(&pty.termios()));
 }
 
-/// Review Focus 2: a panic inside the pod's event loop (forced by a test-only env hook on the
-/// first key) aborts, and the panic hook puts the terminal back: `stty -a` shows icanon and echo.
-#[test]
-fn panic_in_the_loop_restores_terminal() {
-    let s = Scratch::new();
-    let pty = Pty::new();
-    let before = pty.termios();
+/// Where the pod is when the test hook makes its loop panic.
+enum PanicWhen {
+    Awake,
+    /// Frozen with `wake_on_focus = true`, so focus reporting is on.
+    FrozenWithFocus,
+}
+
+/// Starts a pod with the panic hook armed, puts it in `when`, then sends a key so the loop
+/// panics. Returns the pod's id and everything the terminal showed.
+fn panic_pod(s: &Scratch, pty: &Pty, when: &PanicWhen) -> (i32, String) {
+    if matches!(when, PanicWhen::FrozenWithFocus) {
+        let cfg = s.dir.join("home/.config/cryopod");
+        fs::create_dir_all(&cfg).expect("create config dir");
+        fs::write(cfg.join("config.toml"), "wake_on_focus = true\n").expect("write config");
+    }
     let mut cmd = s.cmd(&["run", "claude"]);
     cmd.env("CRYOPOD_TEST_PANIC", "1");
     let mut child = pty.spawn(cmd);
     pty.wait_for("READY");
     let agent = logged(&s.first_log_line(), "pid");
+    let id = pid_of(&child);
     assert!(!is_cooked(&pty.termios()), "the pod holds the terminal raw");
-    pty.master.try_clone().unwrap().write_all(b"k").unwrap();
+    assert!(
+        s.dir.join(format!("state/pods/{id}.json")).exists(),
+        "no pod file"
+    );
+    if matches!(when, PanicWhen::FrozenWithFocus) {
+        let out = cli(s, &["freeze", &id.to_string(), "--force"]);
+        assert!(out.contains("frozen"), "freeze: {out}");
+        pty.wait_for("\x1b[?1004h");
+    }
+    pty.master
+        .try_clone()
+        .expect("clone pty master")
+        .write_all(b"k")
+        .expect("send a key");
     let status = wait_exit(&mut child);
     let _ = kill(Pid::from_raw(agent), Signal::SIGKILL);
     assert_eq!(
@@ -485,10 +507,16 @@ fn panic_in_the_loop_restores_terminal() {
         "panic = abort: {status:?}"
     );
     pty.wait_for("CRYOPOD_TEST_PANIC is set");
-    assert_restored(&pty.termios(), &before);
+    (id, pty.output())
+}
+
+/// After a panic: `stty -a` shows icanon and echo, the pod's file and socket are gone, and
+/// `list` no longer shows it.
+fn assert_cleaned_up_after_panic(s: &Scratch, pty: &Pty, before: &Termios, id: i32) {
+    assert_restored(&pty.termios(), before);
     let stty = Command::new("stty")
         .arg("-a")
-        .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+        .stdin(Stdio::from(pty.slave.try_clone().expect("clone pty slave")))
         .output()
         .expect("run stty");
     let text = String::from_utf8_lossy(&stty.stdout);
@@ -497,6 +525,43 @@ fn panic_in_the_loop_restores_terminal() {
         words.contains(&"icanon") && words.contains(&"echo"),
         "stty -a after the panic: {text}"
     );
+    let pods = s.dir.join("state/pods");
+    for f in [format!("{id}.json"), format!("{id}.sock")] {
+        assert!(!pods.join(&f).exists(), "{f} left behind after the panic");
+    }
+    let list = cli(s, &["list"]);
+    assert!(list.starts_with("No pods."), "list after the panic: {list}");
+}
+
+/// Review Focus 2: a panic inside the pod's event loop (forced by a test-only env hook on the
+/// first key) aborts, and the panic hook puts the terminal back: `stty -a` shows icanon and
+/// echo. The hook also removes the pod's file and socket.
+#[test]
+fn panic_in_the_loop_restores_terminal() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let before = pty.termios();
+    let (id, _) = panic_pod(&s, &pty, &PanicWhen::Awake);
+    assert_cleaned_up_after_panic(&s, &pty, &before, id);
+}
+
+/// A panic while frozen with `wake_on_focus` turns focus reporting off, as Go's deferred
+/// `focusOff` did, so the shell after the pod gets no focus reports.
+#[test]
+fn panic_while_frozen_turns_focus_reporting_off() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let before = pty.termios();
+    let (id, out) = panic_pod(&s, &pty, &PanicWhen::FrozenWithFocus);
+    let on = out
+        .rfind("\x1b[?1004h")
+        .expect("focus reporting was never on");
+    assert!(
+        out[on..].contains("\x1b[?1004l"),
+        "focus reporting left on after the panic; tail: {:?}",
+        &out[on..]
+    );
+    assert_cleaned_up_after_panic(&s, &pty, &before, id);
 }
 
 /// SIGINT and SIGQUIT sent to the pod are ignored: the pod and the agent live on, the terminal

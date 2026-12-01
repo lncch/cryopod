@@ -46,7 +46,9 @@ const TEST_PANIC_ENV: &str = "CRYOPOD_TEST_PANIC";
 /// Runs `agent` (found on PATH as `name`) with `args` in a pod until it ends or the user quits.
 /// Returns the agent's exit code, 128 + a signal number, or 0 after q on the frozen screen.
 pub(crate) fn run(agent: Box<dyn Agent>, name: &str, args: &[String], cfg: Config) -> i32 {
+    let id = i32::try_from(std::process::id()).unwrap_or(i32::MAX);
     sys::restore_on_panic();
+    clean_up_on_panic(id);
     let Some(bin) = cli::look_path(name) else {
         eprintln!("cryopod: {name}: command not found");
         return 127;
@@ -83,7 +85,7 @@ pub(crate) fn run(agent: Box<dyn Agent>, name: &str, args: &[String], cfg: Confi
         test_panic: env::var(TEST_PANIC_ENV).is_ok_and(|v| v == "1"),
     };
     let p = Pod {
-        id: i32::try_from(std::process::id()).unwrap_or(i32::MAX),
+        id,
         agent: agent.name().to_owned(),
         bin: bin.to_string_lossy().into_owned(),
         name: name.to_owned(),
@@ -94,7 +96,6 @@ pub(crate) fn run(agent: Box<dyn Agent>, name: &str, args: &[String], cfg: Confi
             .unwrap_or_default(),
         ..Pod::default()
     };
-    let id = p.id;
     let (tx, rx) = mpsc::channel();
     spawn_input(&tx);
     spawn_signals(signals, &tx);
@@ -108,6 +109,18 @@ pub(crate) fn run(agent: Box<dyn Agent>, name: &str, args: &[String], cfg: Confi
     state::remove(id);
     drop(raw);
     code
+}
+
+/// Adds to the panic hook what the pod's epilogue does, since `panic = "abort"` skips it:
+/// focus reporting off, and the pod file and socket removed (best effort; `list` also removes
+/// the files of dead pods). Runs before the terminal restore in [`sys::restore_on_panic`].
+fn clean_up_on_panic(id: i32) {
+    let then = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        screen::focus_off_after_panic();
+        state::remove(id);
+        then(info);
+    }));
 }
 
 /// Reads stdin on its own thread; each chunk carries its arrival time.

@@ -3,9 +3,9 @@
 mod argv;
 
 use std::collections::{HashMap, HashSet};
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 /// One row of the process table.
@@ -27,20 +27,55 @@ pub(crate) struct Table(HashMap<i32, Proc>);
 const SHELLS: [&str; 5] = ["bash", "zsh", "sh", "fish", "dash"];
 
 /// Lists every process with one `ps` call.
+#[cfg_attr(not(test), expect(dead_code, reason = "adopt (Task 8) calls it"))]
 pub(crate) fn snapshot() -> io::Result<Table> {
-    let out = Command::new("ps")
+    snapshot_where(&|_| true)
+}
+
+/// Like [`snapshot`], but only shells and the agents in `names` keep their `comm` and `args`;
+/// the other rows keep only their numbers. That is all the pod's checks read (tree, memory,
+/// ancestors, busy shells, subagents), and it saves a string pair per process on every tick.
+pub(crate) fn snapshot_for_pod(names: &[&str]) -> io::Result<Table> {
+    snapshot_where(&|comm| SHELLS.contains(&comm) || names.contains(&comm))
+}
+
+/// Rows a machine usually has fewer of, so the table rarely grows while it fills.
+const TABLE_CAPACITY: usize = 1024;
+
+/// Reads `ps` line by line from its pipe; only rows whose comm passes `keep` copy their text.
+fn snapshot_where(keep: &dyn Fn(&str) -> bool) -> io::Result<Table> {
+    let mut child = Command::new("ps")
         .args(["-axo", "pid=,ppid=,uid=,rss=,etime=,args="])
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!("ps: {}", out.status)));
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut rows = HashMap::with_capacity(TABLE_CAPACITY);
+    if let Some(out) = child.stdout.take() {
+        let mut reader = BufReader::new(out);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
+            }
+            if let Some(p) = argv::parse_ps_line(&String::from_utf8_lossy(&line), keep) {
+                rows.insert(p.pid, p);
+            }
+        }
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    Ok(Table(
-        text.lines()
-            .filter_map(argv::parse_ps_line)
-            .map(|p| (p.pid, p))
-            .collect(),
-    ))
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("ps: {status}")));
+    }
+    Ok(Table(rows))
 }
 
 /// The exact argv of `pid`.
@@ -173,6 +208,29 @@ mod tests {
         let tb = snapshot().unwrap();
         let p = tb.get(me()).expect("self missing");
         assert_eq!(p.ppid, parent());
+    }
+
+    /// The pod's table keeps every row's numbers (tree, memory, ancestors) but text only for
+    /// shells and agents, and answers the pod's checks like the full table.
+    #[test]
+    fn snapshot_for_pod_keeps_numbers_and_only_shell_and_agent_text() {
+        let c = Group::start(Command::new("sh").args(["-c", "sleep 30; :"]));
+        sleep(Duration::from_millis(1200));
+        let (full, slim) = (snapshot().unwrap(), snapshot_for_pod(&["claude"]).unwrap());
+        let me_row = slim.get(me()).expect("self missing");
+        assert_eq!(me_row.ppid, parent());
+        assert!(
+            me_row.comm.is_empty() && me_row.args.is_empty(),
+            "{me_row:?}"
+        );
+        let sh = slim.get(c.pid()).expect("sh missing");
+        assert_eq!(
+            (sh.comm.as_str(), sh.args.as_str()),
+            ("sh", "sh -c sleep 30; :")
+        );
+        assert!(slim.descendants(me()).contains(&c.pid()));
+        assert_eq!(slim.ancestors(c.pid()), full.ancestors(c.pid()));
+        assert!(slim.busy_shells(me(), Duration::ZERO).contains(&c.pid()));
     }
 
     // The trailing "; :" stops sh from exec-ing sleep, so sh stays the child.

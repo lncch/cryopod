@@ -30,8 +30,9 @@ pub(super) fn parse_etime(s: &str) -> Option<Duration> {
 }
 
 /// Reads one line of `ps -axo pid=,ppid=,uid=,rss=,etime=,args=`; `None` if it is short or a
-/// number does not parse. `args` is the rest of the line, spaces kept.
-pub(super) fn parse_ps_line(line: &str) -> Option<Proc> {
+/// number does not parse. `args` is the rest of the line, spaces kept. `comm` and `args` are
+/// copied only when `keep(comm)`; otherwise they stay empty (no allocation).
+pub(super) fn parse_ps_line(line: &str, keep: &dyn Fn(&str) -> bool) -> Option<Proc> {
     let mut rest = line.trim();
     let mut head = [""; 5];
     for field in &mut head {
@@ -44,15 +45,21 @@ pub(super) fn parse_ps_line(line: &str) -> Option<Proc> {
     let comm = Path::new(first)
         .file_name()
         .and_then(OsStr::to_str)
-        .unwrap_or(first);
+        .unwrap_or(first)
+        .trim_start_matches('-');
+    let (comm, args) = if keep(comm) {
+        (comm.to_owned(), rest.to_owned())
+    } else {
+        (String::new(), String::new())
+    };
     Some(Proc {
         pid: id.parse().ok()?,
         ppid: parent.parse().ok()?,
         uid: owner.parse().ok()?,
         rss_kb: rss.parse().ok()?,
         elapsed: parse_etime(etime)?,
-        comm: comm.trim_start_matches('-').to_owned(),
-        args: rest.to_owned(),
+        comm,
+        args,
     })
 }
 
@@ -205,7 +212,10 @@ mod tests {
 
     #[test]
     fn ps_lines_from_linux() {
-        let procs: Vec<Proc> = LINUX_PS.lines().filter_map(parse_ps_line).collect();
+        let procs: Vec<Proc> = LINUX_PS
+            .lines()
+            .filter_map(|l| parse_ps_line(l, &|_| true))
+            .collect();
         let pids: Vec<i32> = procs.iter().map(|p| p.pid).collect();
         assert_eq!(
             pids,

@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -52,9 +53,35 @@ impl Screen {
         }
     }
 
+    /// Turns terminal focus reporting on (wake on focus); a panic turns it off again.
+    pub(super) fn focus_on(&self) {
+        FOCUS_REPORTING.store(true, Ordering::SeqCst);
+        self.print(FOCUS_ON);
+    }
+
+    pub(super) fn focus_off(&self) {
+        self.print(FOCUS_OFF);
+        FOCUS_REPORTING.store(false, Ordering::SeqCst);
+    }
+
     /// `None`: no agent may draw.
     pub(super) fn set_generation(&self, generation: Option<u64>) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).0 = generation;
+    }
+}
+
+/// Whether the pod turned focus reporting on and has not turned it off: the panic hook must
+/// then turn it off, or the shell after the pod gets focus reports (Go's deferred focusOff ran
+/// on a panic; `panic = "abort"` skips the pod's own epilogue).
+static FOCUS_REPORTING: AtomicBool = AtomicBool::new(false);
+
+/// For the panic hook: writes [`FOCUS_OFF`] straight to stdout if focus reporting is on.
+pub(super) fn focus_off_after_panic() {
+    if FOCUS_REPORTING.swap(false, Ordering::SeqCst) {
+        let mut out = io::stdout();
+        let _ = out
+            .write_all(FOCUS_OFF.as_bytes())
+            .and_then(|()| out.flush());
     }
 }
 
@@ -68,7 +95,7 @@ pub(super) fn local(t: SystemTime) -> OffsetDateTime {
     utc.to_offset(off)
 }
 
-/// Drawn in raw mode, so lines end in `\r\n`. Wake-on-focus appends [`FOCUS_ON`] after it.
+/// Drawn in raw mode, so lines end in `\r\n`. Wake-on-focus sends [`FOCUS_ON`] after it.
 pub(super) fn frozen_screen(title: &str, agent: &str, mb: i64, at: OffsetDateTime) -> String {
     let day = at.weekday().to_string();
     let day = day.get(..3).unwrap_or(&day);

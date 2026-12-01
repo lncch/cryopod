@@ -15,12 +15,13 @@ use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 
 use super::proxy::{self, Proc, Sinks};
 use super::safety::{self, Force};
-use super::screen::{self, CLEAR, FOCUS_IN, FOCUS_OFF, FOCUS_ON, FOCUS_OUT};
+use super::screen::{self, CLEAR, FOCUS_IN, FOCUS_OUT};
 use super::unsent::Unsent;
 use crate::agents::{self, Agent, FindError, Info, PodView};
 use crate::config::Config;
 use crate::procs::{self, Table};
 use crate::state::{self, Pod, Reply, Request};
+use crate::sys;
 
 /// What list judges by when auto-freeze is off.
 const DEFAULT_MIN_IDLE: Duration = Duration::from_mins(20);
@@ -63,7 +64,7 @@ pub(super) struct Facts {
 
 /// Touches no loop state, so it can run on any thread.
 fn gather(agent: &dyn Agent, p: &Pod, generation: u64) -> Facts {
-    let found = procs::snapshot().map(|t| {
+    let found = procs::snapshot_for_pod(&agents::names()).map(|t| {
         let view = PodView {
             child: p.child,
             child_tree: t.descendants(p.child),
@@ -206,7 +207,7 @@ impl Loop {
         let code = self.event_loop(events);
         // q or a signal while frozen: the shell must not get focus reports.
         if self.cur.is_none() && self.set.cfg.wake_on_focus {
-            self.sinks.screen.print(FOCUS_OFF);
+            self.sinks.screen.focus_off();
         }
         if let Some(s) = server {
             s.stop();
@@ -276,9 +277,12 @@ impl Loop {
                 Event::Facts(f) => {
                     self.gathering = false;
                     self.tick_facts(&f);
+                    drop(f);
+                    sys::release_free_memory(); // the process table's pages
                 }
                 Event::Control(req, reply) => {
                     let _ = reply.send(self.control(&req));
+                    sys::release_free_memory(); // a check or freeze read a process table
                 }
             }
         }
@@ -529,18 +533,18 @@ impl Loop {
         self.p.why_awake.clear();
         self.p.child = 0;
         self.save();
-        let mut s = screen::frozen_screen(&title, self.agent.name(), mb, now);
-        if self.set.cfg.wake_on_focus {
-            s.push_str(FOCUS_ON);
-        }
+        let s = screen::frozen_screen(&title, self.agent.name(), mb, now);
         self.sinks.screen.print(&s);
+        if self.set.cfg.wake_on_focus {
+            self.sinks.screen.focus_on();
+        }
         self.drawn_at = Some(Instant::now());
     }
 
     /// Resumes the session; keys are delivered once the agent is ready.
     fn thaw(&mut self, keys: Vec<u8>) -> io::Result<()> {
         if self.set.cfg.wake_on_focus {
-            self.sinks.screen.print(FOCUS_OFF);
+            self.sinks.screen.focus_off();
         }
         self.q = None; // key thaws already put a waiting q in keys; a socket thaw drops it
         self.sinks.screen.print(CLEAR);
