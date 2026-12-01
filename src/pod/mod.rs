@@ -117,13 +117,14 @@ pub(crate) fn run(agent: Box<dyn Agent>, name: &str, args: &[String], cfg: Confi
 
 /// Adds to the panic hook what the pod's epilogue does, since `panic = "abort"` skips it:
 /// focus reporting off, and the pod file and socket removed (best effort; `list` also removes
-/// the files of dead pods). Runs before the terminal restore in [`sys::restore_on_panic`].
+/// the files of dead pods). The terminal comes first: focus off, then the restore in
+/// [`sys::restore_on_panic`], and only then the file cleanup, which may be slow.
 fn clean_up_on_panic(id: i32) {
     let then = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         screen::focus_off_after_panic();
-        state::remove(id);
         then(info);
+        state::remove(id);
     }));
 }
 
