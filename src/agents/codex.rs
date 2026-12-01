@@ -1,14 +1,13 @@
 //! Codex: threads in the highest-numbered `<home>/state_*.sqlite`, read-only.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use rusqlite::types::Value;
-use rusqlite::{Connection, OpenFlags};
-
-use super::{born_after, from_unix_ms, list, pick, unix_ms, Agent, Base, FindError, Info, PodView};
+use super::{
+    born_after, from_unix_ms, list, open_ro, pick, rows, unix_ms, Agent, Base, FindError, Info,
+    PodView, Row,
+};
 use crate::help::{self, Positionals};
 
 pub(super) struct Codex(pub(super) Base);
@@ -21,41 +20,6 @@ impl Codex {
         b.home_env = Some("CODEX_HOME");
         b.home_dir = Some(".codex");
         Codex(b)
-    }
-}
-
-/// One row of `threads`, by column name; the columns vary between codex versions.
-#[derive(Clone)]
-struct Thread(HashMap<String, Value>);
-
-impl Thread {
-    fn str(&self, k: &str) -> &str {
-        match self.0.get(k) {
-            Some(Value::Text(s)) => s,
-            Some(Value::Blob(b)) => std::str::from_utf8(b).unwrap_or_default(),
-            _ => "",
-        }
-    }
-
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "f64 to i64 saturates, as Go's int64(f) did for a REAL column"
-    )]
-    fn num(&self, k: &str) -> i64 {
-        match self.0.get(k) {
-            Some(Value::Integer(i)) => *i,
-            Some(Value::Real(f)) => *f as i64,
-            _ => 0,
-        }
-    }
-
-    /// `<col>_ms`, or `<col>` in seconds when the ms column is missing or zero.
-    fn ms(&self, col: &str) -> i64 {
-        match self.num(&format!("{col}_ms")) {
-            0 => self.num(col).saturating_mul(1000),
-            ms => ms,
-        }
     }
 }
 
@@ -86,30 +50,13 @@ fn newest_db(home: &Path) -> Option<PathBuf> {
     best
 }
 
-fn store(e: &rusqlite::Error) -> FindError {
-    FindError::Store(e.to_string())
-}
-
-fn threads(db: &Path, cwd: &str, recorded: &str) -> Result<Vec<Thread>, FindError> {
-    // A plain path with only READ_ONLY (no URI flag): a folder named with ?, # or % still opens.
-    let con =
-        Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| store(&e))?;
-    con.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| store(&e))?;
-    let mut stmt = con
-        .prepare("SELECT * FROM threads WHERE archived = 0 AND (cwd = ?1 OR id = ?2)")
-        .map_err(|e| store(&e))?;
-    let cols: Vec<String> = stmt.column_names().map(str::to_owned).collect();
-    let rows = stmt
-        .query_map([cwd, recorded], |row| {
-            cols.iter()
-                .enumerate()
-                .map(|(i, c)| Ok((c.clone(), row.get::<_, Value>(i)?)))
-                .collect::<rusqlite::Result<HashMap<_, _>>>()
-                .map(Thread)
-        })
-        .map_err(|e| store(&e))?;
-    rows.collect::<rusqlite::Result<_>>().map_err(|e| store(&e))
+/// One row of `threads`; the columns vary between codex versions.
+fn threads(db: &Path, cwd: &str, recorded: &str) -> Result<Vec<Row>, FindError> {
+    rows(
+        &open_ro(db)?,
+        "SELECT * FROM threads WHERE archived = 0 AND (cwd = ?1 OR id = ?2)",
+        [cwd, recorded],
+    )
 }
 
 impl Agent for Codex {

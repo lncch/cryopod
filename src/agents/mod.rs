@@ -9,13 +9,15 @@ mod opencode;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 
 use crate::help::{self, Help};
@@ -372,6 +374,144 @@ pub(crate) fn clean_path(p: &Path) -> PathBuf {
         out.push(".");
     }
     out
+}
+
+/// Seconds since the epoch as JSON or SQLite write them (a float); `None` if negative or absurd.
+fn from_unix_secs_f64(secs: f64) -> Option<SystemTime> {
+    from_unix_ms_f64(secs * 1000.0)
+}
+
+/// `8-4-4-4-12` hex digits.
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+/// Whether one of `names` is in `args` (`--flag` or `--flag=value`).
+fn has_flag(args: &[String], names: &[&str]) -> bool {
+    args.iter()
+        .any(|a| names.contains(&a.split_once('=').map_or(a.as_str(), |(n, _)| n)))
+}
+
+/// The value of the first of `names` in `args`: `--flag=v` or `--flag v`. `Some("")` when the
+/// flag has no value (it is last, or the next word is a flag); `None` when it is not given.
+fn flag_value<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
+    args.iter().enumerate().find_map(|(i, a)| {
+        let (name, val) = a.split_once('=').map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
+        names.contains(&name).then(|| {
+            val.unwrap_or_else(|| {
+                args.get(i + 1)
+                    .map(String::as_str)
+                    .filter(|v| !v.starts_with('-'))
+                    .unwrap_or_default()
+            })
+        })
+    })
+}
+
+impl PodView {
+    /// The agent's pid, then every pid under it.
+    fn pids(&self) -> impl Iterator<Item = i32> + '_ {
+        std::iter::once(self.child).chain(self.child_tree.iter().copied())
+    }
+}
+
+/// The only session id in `ids`; two different ones refuse.
+fn only(ids: impl IntoIterator<Item = String>, what: &str) -> Result<Option<String>, FindError> {
+    let mut ids: Vec<String> = ids.into_iter().collect();
+    ids.sort();
+    ids.dedup();
+    if ids.len() > 1 {
+        return Err(FindError::Ambiguous(format!(
+            "this pod's {what} process claims {} sessions ({}); cryopod will not guess which one is open",
+            ids.len(),
+            ids.join(", ")
+        )));
+    }
+    Ok(ids.pop())
+}
+
+/// One SQLite row by column name, as the agent's version of the schema has it.
+#[derive(Clone, Debug)]
+struct Row(HashMap<String, Value>);
+
+impl Row {
+    fn str(&self, k: &str) -> &str {
+        match self.0.get(k) {
+            Some(Value::Text(s)) => s,
+            Some(Value::Blob(b)) => std::str::from_utf8(b).unwrap_or_default(),
+            _ => "",
+        }
+    }
+
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "f64 to i64 saturates, as Go's int64(f) did for a REAL column"
+    )]
+    fn num(&self, k: &str) -> i64 {
+        match self.0.get(k) {
+            Some(Value::Integer(i)) => *i,
+            Some(Value::Real(f)) => *f as i64,
+            _ => 0,
+        }
+    }
+
+    /// `<col>_ms`, or `<col>` in seconds when the ms column is missing or zero.
+    fn ms(&self, col: &str) -> i64 {
+        match self.num(&format!("{col}_ms")) {
+            0 => self.num(col).saturating_mul(1000),
+            ms => ms,
+        }
+    }
+
+    /// A column of seconds since the epoch (INTEGER or REAL); `None` when NULL or absent.
+    fn secs(&self, k: &str) -> Option<SystemTime> {
+        match self.0.get(k) {
+            Some(Value::Integer(i)) => Some(from_unix_ms(i.saturating_mul(1000))),
+            Some(Value::Real(f)) => from_unix_secs_f64(*f),
+            _ => None,
+        }
+    }
+
+    fn is_null(&self, k: &str) -> bool {
+        matches!(self.0.get(k), None | Some(Value::Null))
+    }
+}
+
+fn store(e: &rusqlite::Error) -> FindError {
+    FindError::Store(e.to_string())
+}
+
+/// Opens an agent's database read-only, waiting up to 5 s for a writer.
+fn open_ro(db: &Path) -> Result<Connection, FindError> {
+    // A plain path with only READ_ONLY (no URI flag): a folder named with ?, # or % still opens.
+    let con =
+        Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| store(&e))?;
+    con.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| store(&e))?;
+    Ok(con)
+}
+
+fn rows(con: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<Vec<Row>, FindError> {
+    let mut stmt = con.prepare(sql).map_err(|e| store(&e))?;
+    let cols: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+    let rows = stmt
+        .query_map(params, |row| {
+            cols.iter()
+                .enumerate()
+                .map(|(i, c)| Ok((c.clone(), row.get::<_, Value>(i)?)))
+                .collect::<rusqlite::Result<HashMap<_, _>>>()
+                .map(Row)
+        })
+        .map_err(|e| store(&e))?;
+    rows.collect::<rusqlite::Result<_>>().map_err(|e| store(&e))
 }
 
 /// The sorted paths in `dir` whose file name passes `keep`; a missing or unreadable folder is empty.

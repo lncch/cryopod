@@ -45,8 +45,8 @@ pub(crate) fn load(agent: &str) -> Config {
 /// [`load`] with the environment passed in, so tests need no process-wide `set_var`.
 fn load_with(agent: &str, getenv: &dyn Fn(&str) -> Option<OsString>) -> Config {
     let mut c = Config::default();
-    // top-level idle_minutes and the env var must not turn auto-freeze on for these three
-    let auto_freeze = !matches!(agent, "codex" | "gemini" | "opencode");
+    // only Claude shows a reliable busy signal, so only it takes top-level idle_minutes and the env var
+    let auto_freeze = agent == "claude";
     if agent == "claude" {
         c.idle_minutes = 30.0;
     }
@@ -107,7 +107,7 @@ mod tests {
             ("codex", 5.0),
             ("gemini", 0.0),
             ("opencode", 0.0),
-            ("other", 10.0),
+            ("other", 0.0),
         ] {
             assert!(
                 (load_with(agent, &env).idle_minutes - want).abs() < f64::EPSILON,
@@ -134,6 +134,24 @@ mod tests {
             let c = load_with(a, &env);
             assert!(
                 c.idle_minutes.abs() < f64::EPSILON && !c.wake_on_focus,
+                "{a}"
+            );
+        }
+    }
+
+    /// Only Claude shows a reliable busy signal: the top-level value and the env var never turn
+    /// auto-freeze on for another agent, but its own section does.
+    #[test]
+    fn config_auto_freeze_is_claude_only() {
+        for a in ["hermes", "kimi", "grok", "qwen", "kilo"] {
+            let (_d, env) = setup("idle_minutes = 10\n", Some("2"));
+            assert!(load_with(a, &env).idle_minutes.abs() < f64::EPSILON, "{a}");
+            let (_d, env) = setup(
+                &format!("idle_minutes = 10\n[agents.{a}]\nidle_minutes = 7\n"),
+                Some("2"),
+            );
+            assert!(
+                (load_with(a, &env).idle_minutes - 7.0).abs() < f64::EPSILON,
                 "{a}"
             );
         }

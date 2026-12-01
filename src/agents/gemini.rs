@@ -11,7 +11,9 @@ use serde::Deserialize;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use super::{born_after, list, null_as_default, pick, Agent, Base, FindError, Info, PodView};
+use super::{
+    born_after, is_uuid, list, null_as_default, pick, Agent, Base, FindError, Info, PodView,
+};
 use crate::help::{self, Positionals};
 
 pub(super) struct Gemini(pub(super) Base);
@@ -39,18 +41,6 @@ impl Gemini {
         b.home_dir = Some(".gemini");
         Gemini(b)
     }
-}
-
-/// `8-4-4-4-12` hex digits.
-fn is_uuid(s: &str) -> bool {
-    s.len() == 36
-        && s.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
 }
 
 #[derive(Default, Deserialize)]
