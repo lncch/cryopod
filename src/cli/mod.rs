@@ -37,14 +37,10 @@ const USAGE: &str = "usage:
   cryopod version";
 
 /// Runs one command and returns the exit code.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the plan fixes this signature: main hands over its arguments"
-)]
-pub(crate) fn main(args: Vec<String>) -> i32 {
+pub(crate) fn main(args: &[String]) -> i32 {
     if env::var(POD_ENV).is_ok_and(|v| v == "1") && env::var(AGENT_ENV).is_ok_and(|v| !v.is_empty())
     {
-        return run::pod_main(&args);
+        return run::pod_main(args);
     }
     let Some((cmd, rest)) = args.split_first() else {
         eprintln!("{USAGE}");

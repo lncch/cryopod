@@ -278,18 +278,15 @@ fn from_unix_ms(ms: i64) -> SystemTime {
 }
 
 /// Milliseconds since the epoch as JSON writes them (a float); `None` if negative or absurd.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the range check above the cast makes it exact: ms is whole, 0..2^53"
-)]
 fn from_unix_ms_f64(ms: f64) -> Option<SystemTime> {
     let ms = ms.trunc();
     if !(0.0..9_007_199_254_740_992.0).contains(&ms) {
         return None;
     }
-    UNIX_EPOCH.checked_add(Duration::from_millis(ms as u64))
+    // Turn the whole float into a u64 without a cast: read it as seconds, which converts
+    // exactly for whole numbers below 2^53, and take the count back with as_secs().
+    let ms = Duration::try_from_secs_f64(ms).ok()?.as_secs();
+    UNIX_EPOCH.checked_add(Duration::from_millis(ms))
 }
 
 /// Go's `filepath.Clean` for the paths opencode reports: lexical, no symlinks.
