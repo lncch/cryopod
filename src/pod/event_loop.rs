@@ -181,12 +181,12 @@ impl Loop {
 
     /// Starts the agent and runs until it ends or the user quits; returns the exit code.
     pub(super) fn run(mut self, args: &[String], events: &Receiver<Event>) -> i32 {
-        if let Err(e) = self.start(args) {
-            eprint!("cryopod: start {}: {e}\r\n", self.set.name);
-            return 1;
-        }
+        // A file under our pid is a dead pod's; its recorded socket must not steer serve.
+        state::remove(self.p.id);
         let tx = self.sinks.events.clone();
-        // Without a socket the pod still works and auto-freezes; only outside commands fail.
+        // Bound before the agent starts and the pod file appears, so a command sent at once
+        // finds it; requests wait in the channel until the loop runs. Without a socket the pod
+        // still works and auto-freezes; only outside commands fail.
         let server = state::serve(self.p.id, move |req| {
             let (reply, answer) = std::sync::mpsc::channel();
             if tx.send(Event::Control(req, reply)).is_err() {
@@ -196,6 +196,13 @@ impl Loop {
             answer.recv().unwrap_or_else(|_| closing())
         })
         .ok();
+        if let Err(e) = self.start(args) {
+            eprint!("cryopod: start {}: {e}\r\n", self.set.name);
+            if let Some(s) = server {
+                s.stop();
+            }
+            return 1;
+        }
         let (tx, tick) = (self.sinks.events.clone(), self.set.tick);
         // Like Go's ticker: the first tick comes one period after the start.
         thread::spawn(move || loop {

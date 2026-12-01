@@ -764,3 +764,34 @@ fn freeze_and_thaw_after_the_binary_is_deleted() {
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
+
+/// A command sent the moment the pod file appears must find the socket: the pod binds it
+/// before it starts the agent and writes the file.
+#[test]
+fn pod_socket_is_bound_before_the_pod_file_appears() {
+    for _ in 0..5 {
+        let s = Scratch::new();
+        let pty = Pty::new();
+        let mut child = pty.spawn(s.cmd(&["run", "claude"]));
+        let file = s
+            .dir
+            .join("state/pods")
+            .join(format!("{}.json", pid_of(&child)));
+        let deadline = Instant::now() + WAIT;
+        let text = loop {
+            if let Ok(t) = fs::read_to_string(&file) {
+                break t;
+            }
+            assert!(Instant::now() < deadline, "the pod file never appeared");
+        };
+        let pod: serde_json::Value = serde_json::from_str(&text).expect("pod file is JSON");
+        let sock = pod["socket"].as_str().expect("pod file names its socket");
+        assert!(
+            Path::new(sock).exists(),
+            "the pod file appeared before its socket was bound"
+        );
+        pty.wait_for("READY");
+        kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+        assert_eq!(wait_exit(&mut child).code(), Some(143));
+    }
+}
