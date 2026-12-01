@@ -12,6 +12,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use super::super::crush::Crush;
+use super::super::cursor::Cursor;
 use super::super::goose::Goose;
 use super::super::{is_uuid, names, new, rivals, Agent, FindError, Info, PodView, Rival};
 use super::{now, pod, strings, write};
@@ -640,6 +641,301 @@ fn crush_resume_argv() {
         c.resume_argv("crush", &strings(&["-y", "-C"]), &empty)
             .join(" "),
         "crush -y"
+    );
+}
+
+// ---- cursor-agent ----
+
+fn cursor() -> Cursor {
+    Cursor::new(Path::new(""), Path::new(""))
+}
+
+/// One chat folder under `<home>/chats/<md5(cwd)>/<id>`: its `meta.json` sidecar (written at
+/// start) and, when `blobs` is `Some`, a `store.db` with that many blobs.
+fn cursor_chat(home: &Path, cwd: &str, id: &str, meta: &serde_json::Value, blobs: Option<usize>) {
+    let dir = home
+        .join("chats")
+        .join(super::super::md5::hex(cwd.as_bytes()))
+        .join(id);
+    fs::create_dir_all(&dir).unwrap();
+    write(dir.join("meta.json"), &meta.to_string());
+    let db = dir.join("store.db");
+    let _ = fs::remove_file(&db);
+    if let Some(n) = blobs {
+        let con = Connection::open(db).unwrap();
+        con.execute_batch(
+            "CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB);
+             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);",
+        )
+        .unwrap();
+        for i in 0..n {
+            con.execute("INSERT INTO blobs VALUES (?1, x'00')", [i.to_string()])
+                .unwrap();
+        }
+    }
+}
+
+/// A sidecar born `born` ms from now, last updated `updated` ms from now.
+fn cursor_meta(born: i64, updated: i64) -> serde_json::Value {
+    let t = super::now_ms();
+    json!({"schemaVersion": 1, "createdAtMs": t + born, "updatedAtMs": t + updated,
+           "hasConversation": true, "title": "fix the bug", "cwd": "/w"})
+}
+
+/// The same sidecar for a chat with no conversation yet.
+fn cursor_meta_new(born: i64, updated: i64) -> serde_json::Value {
+    let mut m = cursor_meta(born, updated);
+    m["hasConversation"] = json!(false);
+    m
+}
+
+#[test]
+fn cursor_args() {
+    let c = cursor();
+    for args in [
+        &[][..],
+        &["fix the bug"],
+        &["agent", "fix it"],
+        &["opus"],
+        &["--resume", U1],
+        &["--resume=11111111-1111-4111-8111-111111111111"],
+        &["ls"],
+        &["resume"],
+        &["--model", "gpt-5", "-f"],
+    ] {
+        assert!(c.interactive(&strings(args)), "{args:?}");
+    }
+    for args in [
+        &["-p", "hi"][..],
+        &["--print"],
+        &["--list-models"],
+        &["login"],
+        &["status"],
+        &["mcp", "list"],
+        &["persist"],
+        &["create-chat"],
+        &["-v"],
+        &["-h"],
+    ] {
+        assert!(!c.interactive(&strings(args)), "{args:?}");
+    }
+    for (args, want) in [
+        (&["--resume", U1][..], Some(U1)),
+        (&["--resume=11111111-1111-4111-8111-111111111111"], Some(U1)),
+        (&["agent", "--resume", U1, "-f"], Some(U1)),
+        (&["--new-session-id", U1], Some(U1)),
+        (&["--resume", "-1"], None),
+        (&["--resume", "fix it"], None),
+        (&["--resume"], None),
+        (&["--continue"], None),
+        (&["--resume", U1, "--continue"], None),
+        (&["ls"], None),
+        (&["--resume", U1, "--resume", U2], None),
+    ] {
+        assert_eq!(c.recorded_id(&strings(args)).as_deref(), want, "{args:?}");
+    }
+    for (args, want) in [
+        (&["--resume"][..], true),
+        (&["--resume", "-f"], true),
+        (&["--resume=-2"], true),
+        (&["--resume", "fix it"], true),
+        (&["--continue"], true),
+        (&["ls"], true),
+        (&["resume"], true),
+        (&["--resume", U1, "--resume", U2], true),
+        (&["--resume", U1], false),
+        (&["--new-session-id", U1], false),
+        (&["fix the bug"], false),
+        (&[], false),
+    ] {
+        assert_eq!(c.resumes_unnamed(&strings(args)), want, "{args:?}");
+    }
+}
+
+#[test]
+fn cursor_finds_the_chat_born_in_this_folder() {
+    let home = TempDir::new();
+    let h = home.path();
+    cursor_chat(h, "/w", U1, &cursor_meta(-60_000, -50_000), Some(3));
+    cursor_chat(h, "/w", U2, &cursor_meta(3000, 9000), Some(5));
+    // a sub-agent's chat sits in the same folder, marked in its sidecar
+    let mut sub = cursor_meta(4000, 5000);
+    sub["isSubagent"] = json!(true);
+    cursor_chat(h, "/w", U3, &sub, Some(1));
+    // another folder's chats are in another bucket
+    cursor_chat(
+        h,
+        "/elsewhere",
+        "44444444-4444-4444-8444-444444444444",
+        &cursor_meta(3000, 3000),
+        Some(1),
+    );
+    let got = cursor().find(&pod(Some(h))).unwrap().unwrap();
+    assert_eq!((got.sid.as_str(), got.title.as_str()), (U2, "fix the bug"));
+    assert!(
+        !got.empty && !got.busy_known && got.active.is_some(),
+        "{got:?}"
+    );
+    // a chat with no conversation and no store yet is empty
+    let home = TempDir::new();
+    cursor_chat(home.path(), "/w", U2, &cursor_meta_new(3000, 3000), None);
+    assert!(
+        cursor()
+            .find(&pod(Some(home.path())))
+            .unwrap()
+            .unwrap()
+            .empty
+    );
+    // the recorded chat, resumed
+    let home = TempDir::new();
+    cursor_chat(
+        home.path(),
+        "/w",
+        U1,
+        &cursor_meta(-60_000, -50_000),
+        Some(3),
+    );
+    let mut p = pod(Some(home.path()));
+    p.recorded = Some(U1.into());
+    assert_eq!(cursor().find(&p).unwrap().unwrap().sid, U1);
+}
+
+#[test]
+fn cursor_refuses_to_guess() {
+    let c = cursor();
+    let home = TempDir::new();
+    let h = home.path();
+    // no chats folder: nothing
+    assert!(c.find(&pod(Some(h))).unwrap().is_none());
+    // a sidecar that says there is a conversation, but no store: refuse, never "empty"
+    cursor_chat(h, "/w", U2, &cursor_meta(3000, 3000), None);
+    assert!(c.find(&pod(Some(h))).unwrap().is_none());
+    // "no conversation" while the store holds blobs: the sidecar is behind, refuse
+    cursor_chat(h, "/w", U2, &cursor_meta_new(3000, 3000), Some(2));
+    assert!(c.find(&pod(Some(h))).unwrap().is_none());
+    // a broken sidecar on a chat folder: cryopod cannot tell when it was born, refuse
+    cursor_chat(h, "/w", U2, &cursor_meta(3000, 3000), Some(2));
+    write(
+        h.join("chats")
+            .join(super::super::md5::hex(b"/w"))
+            .join(U3)
+            .join("meta.json"),
+        "{",
+    );
+    assert!(ambiguous(&c.find(&pod(Some(h)))));
+    // two new chats (a /new, or another cursor-agent here): refuse
+    cursor_chat(h, "/w", U3, &cursor_meta(4000, 4000), Some(1));
+    assert!(ambiguous(&c.find(&pod(Some(h)))));
+    // an older chat was used since the pod started (/resume in the TUI): refuse
+    let home = TempDir::new();
+    let h = home.path();
+    cursor_chat(h, "/w", U1, &cursor_meta(-60_000, 6000), Some(3));
+    cursor_chat(h, "/w", U2, &cursor_meta(3000, 3000), Some(1));
+    assert!(ambiguous(&c.find(&pod(Some(h)))));
+    // a recorded pod and a new chat: refuse
+    cursor_chat(h, "/w", U1, &cursor_meta(-60_000, -50_000), Some(3));
+    let mut p = pod(Some(h));
+    p.recorded = Some(U1.into());
+    assert!(ambiguous(&c.find(&p)));
+    // --continue took the latest chat: refuse
+    let mut p = pod(Some(h));
+    p.unknown_resume = true;
+    assert!(ambiguous(&c.find(&p)));
+    // a rival pod here started first
+    let home = TempDir::new();
+    cursor_chat(home.path(), "/w", U2, &cursor_meta(3000, 3000), Some(1));
+    let mut p = pod(Some(home.path()));
+    p.rivals = vec![Rival {
+        id: 9,
+        started: now(),
+        sid: String::new(),
+    }];
+    assert!(ambiguous(&c.find(&p)));
+    // --workspace and --worktree move the chat to another folder's bucket: nothing
+    for args in [&["--workspace", "/x"][..], &["-w"], &["--worktree=fix"]] {
+        let mut p = pod(Some(home.path()));
+        p.args = strings(args);
+        assert!(c.find(&p).unwrap().is_none(), "{args:?}");
+    }
+    // a store that is not a database refuses
+    let dir = home
+        .path()
+        .join("chats")
+        .join(super::super::md5::hex(b"/w"))
+        .join(U2);
+    write(dir.join("store.db"), "not sqlite");
+    assert!(c.find(&pod(Some(home.path()))).is_err());
+}
+
+#[test]
+fn cursor_home_follows_its_env() {
+    let _lock = env_lock();
+    let old = ["CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"].map(|k| (k, env::var_os(k)));
+    env::set_var("HOME", "/h");
+    env::remove_var("CURSOR_CONFIG_DIR");
+    env::set_var("XDG_CONFIG_HOME", "  ");
+    assert_eq!(cursor().home(), Some(PathBuf::from("/h/.cursor")));
+    env::set_var("XDG_CONFIG_HOME", "/x");
+    assert_eq!(cursor().home(), Some(PathBuf::from("/x/cursor")));
+    env::set_var("CURSOR_CONFIG_DIR", "/c");
+    assert_eq!(cursor().home(), Some(PathBuf::from("/c")));
+    for (k, v) in old {
+        match v {
+            Some(v) => env::set_var(k, v),
+            None => env::remove_var(k),
+        }
+    }
+}
+
+#[test]
+fn cursor_resume_argv() {
+    let c = cursor();
+    let full = Info {
+        sid: U2.into(),
+        ..Info::default()
+    };
+    for (args, want) in [
+        (&[][..], format!("cursor-agent --resume {U2}")),
+        (
+            &["fix the bug", "-f"],
+            format!("cursor-agent -f --resume {U2}"),
+        ),
+        (
+            &["--resume", U1, "--model", "gpt-5"],
+            format!("cursor-agent --model gpt-5 --resume {U2}"),
+        ),
+        (
+            &["--resume", "fix it"],
+            format!("cursor-agent --resume {U2}"),
+        ),
+        (
+            &["--continue", "--add-dir", "/d"],
+            format!("cursor-agent --add-dir /d --resume {U2}"),
+        ),
+        (
+            &["agent", "--new-session-id", U1, "--sandbox", "enabled"],
+            format!("cursor-agent --sandbox enabled --resume {U2}"),
+        ),
+        (
+            &["--yolo", "--", "--model"],
+            format!("cursor-agent --yolo --resume {U2}"),
+        ),
+    ] {
+        assert_eq!(
+            c.resume_argv("cursor-agent", &strings(args), &full)
+                .join(" "),
+            want,
+            "{args:?}"
+        );
+    }
+    let empty = Info {
+        empty: true,
+        ..full
+    };
+    assert_eq!(
+        c.resume_argv("cursor-agent", &strings(&["-f", "hi"]), &empty)
+            .join(" "),
+        "cursor-agent -f"
     );
 }
 

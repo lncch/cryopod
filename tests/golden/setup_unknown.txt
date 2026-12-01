@@ -9,5 +9,6 @@ alias qwen='cryopod run qwen'
 alias kimi='cryopod run kimi'
 alias hermes='cryopod run hermes'
 alias crush='cryopod run crush'
+alias cursor-agent='cryopod run cursor-agent'
 alias goose='cryopod run goose'
 Or, in a POSIX shell: eval "$(cryopod alias)"
