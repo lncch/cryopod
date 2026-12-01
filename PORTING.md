@@ -429,3 +429,9 @@ See `.superpowers/sdd/2026-12-01-cryopod-rust-port/task-7-report.md`.
   the faint state the earlier parameters set.
 - `adopt` lists every agent on the machine outside herdr and tmux as a plain tab, then runs
   `lsof` for each one's folder.
+
+## Task 9: mixed versions, footprint, live checks
+
+All passed on 2026-12-01; details in `docs/live-tests.md`, section "v0.3.0 (Rust)". Final
+footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080 KB and
+10,962,338 B. Go and Rust pods and binaries drive each other (same sid after freeze and thaw).
