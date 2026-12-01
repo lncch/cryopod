@@ -543,3 +543,26 @@ All ten were in Go v0.2.1 too; each fix has a test that failed before it.
   sent to the exiting agent; its exit thaws the pod with them, or they go out in order when the
   wait lapses. The e2e test `TestSlowExitAfterTypingEndsPod` asserted the old behavior; with the
   owner's OK it became `TestSlowExitAfterTypingThawsWithTheKeys`.
+
+## v0.4.0: new adapters (hermes, kimi, grok, qwen, kilo)
+
+Written from each agent's source (hermes and kimi as installed on 2026-12-01; grok-build
+@2bdd1d6, qwen-code v0.29.1, kilocode @bcf6434). Unit-tested against sample stores only.
+
+- **Shared.** `agents/mod.rs` gains `flag_value`, `has_flag`, `PodView::pids`, `only` (two
+  sessions refuse) and the SQLite `Row`/`open_ro`/`rows` moved out of codex. `config.rs`:
+  top-level `idle_minutes` and `CRYOPOD_IDLE_MINUTES` now apply to claude only (was: everything
+  but codex, gemini, opencode), so new agents never auto-freeze unless `[agents.<name>]` says
+  so. The `config_layers` row for the unknown agent "other" changed from 10 to 0 with it.
+  `help::parse` reads clap's `[<NAME>]` as an optional value (grok's `-r`).
+- **hermes.** Lease in `runtime/active_sessions.json` (also under `profiles/*`), checked
+  against `state.db`: Hermes keeps the start id in the lease across `/new`, `/resume`,
+  `/branch` and its gateway's id swap, so a lease with no row falls back to the folder rule,
+  a compressed row follows its one live child, and any other ended row refuses. The value
+  flags are a built-in table (argparse help has no `<...>`); `--help` never runs.
+- **kimi.** A session lock held by the pod's pid is exact and busy; else `pick` over
+  `state.json` in `wd_<slug>_<hash>` folders (the slug is computed; the sha256 hash is not
+  needed). `--environment(-cwd)` is dropped on resume besides the agent flags.
+- **grok.** `active_sessions.json` only; no entry (or the community grok-cli) means none.
+- **qwen.** `sessions/<pid>.json` (live-session registry), else the `.runtime.json` sidecar.
+- **kilo.** The opencode adapter with another name and test hook (`CRYOPOD_KILO_BIN`).

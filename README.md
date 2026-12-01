@@ -16,8 +16,8 @@
 
 ![cryopod demo](demo/demo.gif)
 
-Every open Claude Code, Codex, Gemini CLI or opencode session holds 150 to 700 MB, even when
-idle. cryopod works like sleeping tabs in a browser: it stops an idle agent and frees its
+Every open Claude Code, Codex, Gemini CLI, opencode, Hermes, Kimi Code, Grok Build, Qwen Code or
+Kilo Code session holds 150 to 700 MB, even when idle. cryopod works like sleeping tabs in a browser: it stops an idle agent and frees its
 memory, the tab stays open, and any key brings the agent back with the same chat. Nothing is
 deleted, because every agent already saves the conversation to disk.
 
@@ -86,7 +86,7 @@ with the same chat. It skips any session that is busy or has text in its prompt.
 | Agent | Default |
 |---|---|
 | claude | freezes after 30 minutes idle |
-| codex, gemini, opencode | off |
+| codex, gemini, opencode, hermes, kimi, grok, qwen, kilo | off |
 
 Claude writes its state to disk, so cryopod can tell when a permission prompt is open. The
 others show no such signal, so auto-freeze is off for them (manual `freeze` still works).
@@ -126,9 +126,16 @@ prompt again.
 | codex | `threads` table in the newest `~/.codex/state_*.sqlite` | `codex resume <id> <opts>` |
 | gemini | `~/.gemini/tmp/*/chats/session-*.jsonl` | `gemini <opts> --resume <id>` |
 | opencode | `opencode session list --format json` | `opencode <opts> -s <id>` |
+| hermes | `~/.hermes/runtime/active_sessions.json` (pid), checked against `~/.hermes/state.db`; else the folder rule | `hermes <opts> --resume <id>` |
+| kimi | `~/.kimi-code/locks/sessions/<id>.lock` held by the pod (pid, during a turn); else `sessions/*/*/state.json` | `kimi <opts> -S <id>` |
+| grok | `~/.grok/active_sessions.json` (pid) only | `grok <opts> --resume <id>` |
+| qwen | `~/.qwen/sessions/<pid>.json`; else `projects/*/chats/<id>.runtime.json` (pid) | `qwen <opts> --resume <id>` |
+| kilo | `kilo session list --format json` | `kilo <opts> -s <id>` |
 
-Claude is exact. For the others, cryopod takes the session in the pod's folder that started
-after the pod did. It refuses to freeze if two match, if another pod in the same folder may own
+Claude, grok and qwen are exact: a file maps the agent's pid to its session. Hermes and kimi use
+such a file when it is there and trustworthy (hermes refuses when its leased session ended,
+because the chat moved to another one). For the rest, cryopod takes the session in the pod's
+folder that started after the pod did. It refuses to freeze if two match, if another pod in the same folder may own
 that session, or if the pod resumed a session by position (`codex resume --last`,
 `gemini --resume latest`, `opencode -c`): start it with the session id instead.
 
@@ -142,6 +149,8 @@ that session, or if the pod resumed a session by position (`codex resume --last`
   agent or terminal app was tested on Linux.
 - **Not live yet:** Codex, Gemini CLI, opencode (tested against sample data only), and VS Code,
   iTerm2, kitty and WezTerm terminals. Reports welcome.
+- **New in v0.4.0, not live yet:** Hermes, Kimi Code, Grok Build, Qwen Code and Kilo Code are
+  unit-tested against sample stores only, written from each agent's source. No chat was run.
 - Typing through cryopod adds about 0.05 ms per key.
 
 Details: [docs/live-tests.md](docs/live-tests.md).
