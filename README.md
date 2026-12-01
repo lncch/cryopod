@@ -24,7 +24,8 @@ deleted, because every agent already saves the conversation to disk.
 cryopod is written in Rust. An idle pod uses 2.4 MB, against 12 MB for the Go v0.2.1 build
 (measured, [docs/live-tests.md](docs/live-tests.md)).
 
-Tested in Terminal.app, Ghostty, tmux and herdr, on macOS. Linux builds are tested in CI.
+Tested in Terminal.app, Ghostty and tmux, on macOS (herdr: detection only). Linux release binaries
+are cross-compiled and checked locally (clippy and build), not yet run on Linux.
 
 ## Install
 
@@ -130,8 +131,11 @@ after the pod did, and refuses to freeze if two match.
 
 ## What is tested
 
-- **Live with Claude Code** in Terminal.app, Ghostty, tmux and herdr: freeze, thaw by command
-  and by key, auto-freeze, and refusal with unsent text. herdr still sees pods as Claude.
+- **Live with Claude Code** (v0.3.0, macOS, each check once): freeze and thaw by command in
+  Terminal.app, Ghostty and tmux; thaw by key, auto-freeze and refusal with unsent text in tmux
+  only. herdr: detection only (it still sees pods as Claude); no freeze or thaw under herdr.
+- **Linux:** release binaries are cross-compiled and checked locally (clippy and build), not yet
+  run on Linux.
 - **Not live yet:** Codex, Gemini CLI, opencode (tested against sample data only), and VS Code,
   iTerm2, kitty and WezTerm terminals. Reports welcome.
 - Typing through cryopod adds about 0.05 ms per key.

@@ -189,8 +189,9 @@ No async runtime. No new `unsafe`.
   so Rust writes `[]`; `resume` is `null` until the pod froze, so Rust writes `null` when empty and
   the array otherwise. Both read `null` as empty. Checked byte for byte against the four real Go
   fixtures (`rust_writes_what_go_wrote`; only `args-null.json` differs, `null` becomes `[]`).
-- Save: unique `<id>.<pid>-<n>.tmp` (mode 0600, `create_new`), `fsync`, rename; the temp file is
-  removed on every failure. Go did not fsync; this is an addition.
+- Save: unique `<id>.<pid>-<n>.tmp` (mode 0600, `create_new`), rename; the temp file is removed on
+  every failure. No fsync, as in Go (an fsync was added at first and removed after the final
+  review: on macOS it is `F_FULLFSYNC`, 3.7 ms median and 13 ms under load, on the loop thread).
 - Socket: same path rules (`pods/<id>.sock`, else `$TMPDIR/cryopod-<uid>/<id>.sock` when over 100
   bytes; dir not a symlink, owned by the user, tightened to 0700), file 0600, path recorded in the
   pod file, one JSON line each way, one connection at a time, 64 KB request cap, 10 s read deadline,
@@ -270,7 +271,7 @@ No async runtime. No new `unsafe`.
 
 ## Unsent tracker and safety (Task 6)
 
-Go `unsent_test.go` -> `src/pod/unsent.rs` (8 tests, 47 table rows run whole and one byte at a time,
+Go `unsent_test.go` -> `src/pod/unsent.rs` (8 tests, 46 table rows run whole and one byte at a time,
 14 sent-line rows, Ghostty capture, line cap, OSC cap, Esc-then-type split). Go `safety_test.go` ->
 `src/pod/safety.rs` (8 tests: order of all refusals, Force, pinned without reason, busy-known idle
 reference, transcript activity, epoch fallback, frozen reason strings, `ago`). Go's `printable` and
@@ -326,10 +327,10 @@ reference, transcript activity, epoch fallback, frozen reason strings, `ago`). G
 
 ### Deliberate differences
 
-- **Panic epilogue.** `panic = "abort"` skips the pod's cleanup, so a pod panic hook (run before
-  the terminal restore) writes `ESC[?1004l` when focus reporting is on (Go's deferred focusOff)
-  and removes the pod file and socket (Go's deferred `state.Remove`); `list` would also remove
-  the files of a dead pod.
+- **Panic epilogue.** `panic = "abort"` skips the pod's cleanup, so a pod panic hook writes
+  `ESC[?1004l` when focus reporting is on (Go's deferred focusOff), then restores the terminal,
+  then removes the pod file and socket (Go's deferred `state.Remove`); `list` would also remove
+  the files of a dead pod. Terminal first: file cleanup may be slow.
 - **Channels.** Go's `select` over several channels is one `mpsc` channel plus `recv_timeout`
   for the q window and the 50 ms wake poll. While the loop is busy (a freeze's 20 s wait),
   stdin chunks and ticks queue without bound; Go buffered 64 chunks and dropped ticks. A queued
@@ -447,8 +448,45 @@ footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080
 - Release (`.goreleaser.yaml`): goreleaser's Rust builder. macOS targets use `cargo` on the macOS
   host; linux targets use `cargo-zigbuild` (zig compiles the bundled SQLite). Archive names,
   checksums and the brew formula are unchanged. The version comes from `Cargo.toml` (0.3.0).
-- Linux binaries link glibc dynamically (the Go ones were static). They were not run on Linux in
-  this task; only the Linux CI job runs them.
+- Linux release binaries are static musl builds (see "Final review fixes"). They were not run on
+  Linux; only the Linux CI job (native gnu build) will run the code on Linux.
 - A snapshot archive is named after the last git tag (`0.2.1-SNAPSHOT-...`) while the binary prints
   `cryopod 0.3.0`. A real `v0.3.0` tag makes both say 0.3.0.
 - Tagging, pushing and publishing wait for the owner.
+
+## Final review fixes
+
+- **Non-blocking terminal.** The pod clears `O_NONBLOCK` on fds 0 and 1 at start
+  (`sys::clear_nonblocking`). If something sets it again mid-session, a stdin read that would
+  block polls for input and reads again, and a screen write that would block polls for room and
+  goes on (`sys::wait_ready`): no output is dropped and the pod does not hang up. Before this
+  fix the pod read `EAGAIN` as "terminal gone" and exited 129; Go's poller coped.
+  Tests: `tests/pod.rs::pod_survives_a_non_blocking_terminal`,
+  `pod::screen::tests::write_all_waiting_keeps_every_byte_on_a_full_non_blocking_fd`.
+- **Startup order.** The pod removes a dead pod's files under its own pid, binds the socket,
+  starts the agent, then saves the pod file. A command sent as soon as the file appears finds
+  the socket; requests wait in the channel until the loop runs (Go: start, save, then bind).
+  Test: `pod_socket_is_bound_before_the_pod_file_appears`.
+- **Linux release binaries are static.** goreleaser builds `x86_64-unknown-linux-musl` and
+  `aarch64-unknown-linux-musl` with cargo-zigbuild (`file`: "statically linked"), like v0.2.1's
+  static Go binaries; the gnu builds needed glibc 2.30 or newer. `sys::release_free_memory`
+  calls `malloc_trim` only on glibc, so on musl it is a no-op. `sys::utc_offset` lets
+  `localtime_r` infer `time_t` (libc deprecates naming it on musl). The CI test job still builds
+  natively (gnu) on ubuntu. Releasing needs `rustup target add x86_64-unknown-linux-musl
+  aarch64-unknown-linux-musl` on the release Mac.
+- **Idle time uses the wall clock.** Key and output times are `SystemTime`; Go's `time.Since`
+  used the monotonic reading. After a laptop sleep (or a clock change) the Rust idle time counts
+  the time asleep, so a pod can be past its idle limit right after wake and auto-freeze on the
+  next tick if every other check allows it. Go's monotonic idle may leave the sleep out,
+  depending on the OS clock.
+- **Test-only `unsafe`.** `tests/pod.rs` (`Pty::resize`, the TIOCSWINSZ ioctl) has one `unsafe`
+  block with a `// SAFETY:` comment. It is test code outside `src/`, so the rule "all `unsafe` in
+  `src/sys.rs`" covers the binary, not this test.
+- **Codex store side files.** Opened read only, a store in the default journal mode gets no
+  `-journal`, `-wal` or `-shm` file (`codex_find_creates_no_sqlite_side_files`). A WAL-mode
+  store that Codex closed cleanly does get empty `-wal` and `-shm` files on open: SQLite needs
+  them to read while a writer may be active. Go's `mode=ro` did the same. `immutable=1` would
+  avoid them but could read a torn store while Codex writes, so it is not used.
+- **setup** refuses an rc file it cannot read (anything but "not found") and a symlink to a
+  missing file, with exit 1 and nothing written (Go read errors as an empty file).
+- **Pod saves** no longer fsync (see "Pod file and socket compatibility").

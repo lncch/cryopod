@@ -26,8 +26,8 @@ Frozen screen (needs Go, fake agent, a PTY):
 |---|---|
 | `frozen_screen.bin` | fake agent (session title `fake chat`), 80x24 PTY, `cryopod freeze <id> --force`; bytes from the screen reset sequence through the last 3 spaces |
 | `list_empty.txt`, `list_empty.json` | `cryopod list`, `cryopod list --json` on an empty state dir |
-| `list.txt` | `cryopod list` over 4 pod files (below), times relative to now |
-| `list.json` | `cryopod list --json` over the same 4 pods with fixed absolute times |
+| `list.txt` | `cryopod list` over 5 pod files (below), times relative to now |
+| `list.json` | `cryopod list --json` over the same 5 pods with fixed absolute times |
 | `alias.txt`, `alias_fish.txt` | `cryopod alias`, `cryopod alias --fish` with `PATH` holding only fake `claude` and `codex` |
 | `setup_zsh.txt`, `setup_bash.txt`, `setup_fish.txt` | `SHELL=/bin/<sh> cryopod setup </dev/null` (not a terminal: prints the block, writes nothing) |
 | `setup_unknown.txt` | the same with `SHELL=/bin/tcsh` |
@@ -38,7 +38,7 @@ Frozen screen (needs Go, fake agent, a PTY):
 | `adopt_plain_tabs.txt` | the `Plain terminal tabs` header and the line of one stand-in agent that is in no pane (started detached, killed by pid at exit) |
 | `version.txt` | `cryopod version` shape: only the prefix `cryopod ` is compared, the number is the build's own; capture.sh fails if the output is not `cryopod <digit>...` |
 
-The four pods behind `list.*` are built by `tools.py mkstate` from the real Go-written files in
+The five pods behind `list.*` are built by `tools.py mkstate` from the real Go-written files in
 `tests/fixtures/pods/`, with these edits: titles, `mb`, times, `why_awake`, `cwd`, `id` set to a
 live stand-in pid, `socket` to a dead path, `child` 0. Roles go to the pids in the order of their
 text, which is the order `list` reads the files.

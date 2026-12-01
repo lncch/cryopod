@@ -210,6 +210,9 @@ the separate Ghostty process exited with its pod; the owner's Ghostty (pid 4789)
 
 ### Evidence files
 
+The files under `/private/tmp` are not kept: a reboot clears them. The output recorded in this
+section is the evidence.
+
 Saved under `/private/tmp/claude-501/r9/`: `mix1.out`, `mix2.out`, `fp-rust.out`, `fp-go.out`,
 `adopt.out`, `herdr-create.json`, `shots/*.png`. The tmux and herdr command outputs (freeze, thaw,
 `ps`, `herdr agent get`, `herdr tab list`) were not saved to files; their evidence is the printed
