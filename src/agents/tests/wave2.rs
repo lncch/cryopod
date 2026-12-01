@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 use super::super::crush::Crush;
 use super::super::cursor::Cursor;
 use super::super::goose::Goose;
+use super::super::openhands::OpenHands;
 use super::super::{is_uuid, names, new, rivals, Agent, FindError, Info, PodView, Rival};
 use super::{now, pod, strings, write};
 use crate::testutil::{env_lock, TempDir};
@@ -937,5 +938,306 @@ fn cursor_resume_argv() {
             .join(" "),
         "cursor-agent -f"
     );
+}
+
+// ---- openhands ----
+
+fn openhands() -> OpenHands {
+    OpenHands::new(Path::new(""), Path::new(""))
+}
+
+const H1: &str = "11111111111141118111111111111111";
+const H2: &str = "22222222222242228222222222222222";
+const H3: &str = "33333333333343338333333333333333";
+
+fn set_mtime(path: &Path, t: SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
+/// `<home>/<hex>/base_state.json` (last written at `updated`) and one event file written at
+/// `born` (`None`: no events yet).
+fn oh_conv(
+    home: &Path,
+    hex: &str,
+    cwd: &str,
+    status: &str,
+    born: Option<SystemTime>,
+    updated: SystemTime,
+) {
+    let dir = home.join(hex);
+    let base = dir.join("base_state.json");
+    write(
+        &base,
+        &json!({"id": hex, "workspace": {"working_dir": cwd, "kind": "LocalWorkspace"},
+                "execution_status": status, "persistence_dir": dir.to_string_lossy()})
+        .to_string(),
+    );
+    set_mtime(&base, updated);
+    fs::create_dir_all(dir.join("events")).unwrap();
+    if let Some(born) = born {
+        let ev = dir.join("events/event-00000-0df665dd-1111-4111-8111-111111111111.json");
+        write(
+            &ev,
+            r#"{"kind":"SystemPromptEvent","timestamp":"2026-12-01T03:56:17.804677"}"#,
+        );
+        set_mtime(&ev, born);
+    }
+}
+
+#[test]
+fn openhands_args() {
+    let o = openhands();
+    for args in [
+        &[][..],
+        &["--resume", H1],
+        &["--resume", "11111111-1111-4111-8111-111111111111"],
+        &["--resume", "--last"],
+        // a task without --headless opens the TUI with it queued
+        &["-t", "fix the bug"],
+        &["-f", "task.md", "--always-approve"],
+    ] {
+        assert!(o.interactive(&strings(args)), "{args:?}");
+    }
+    for args in [
+        &["--headless", "-t", "hi"][..],
+        // a bare --resume lists conversations and exits
+        &["--resume"],
+        &["--resume", "--yolo"],
+        &["--last"],
+        &["serve"],
+        &["view", H1],
+        &["mcp", "list"],
+        &["--version"],
+        &["-v"],
+        &["-h"],
+        // argparse takes abbreviations (`--tas` is --task, `--head` is --headless), which
+        // cryopod's flag table cannot read: such a run is passed through, never frozen
+        &["--tas", "fix bug"],
+        &["--head", "-t", "x"],
+        &["--res", "abc"],
+    ] {
+        assert!(!o.interactive(&strings(args)), "{args:?}");
+    }
+    for (args, want) in [
+        (&["--resume", H1][..], Some(H1)),
+        (&["--resume=11111111-1111-4111-8111-111111111111"], Some(H1)),
+        (
+            &["--resume", "11111111111141118111111111111111", "--yolo"],
+            Some(H1),
+        ),
+        (
+            &["--resume", "1111111111114111811111111111111F"],
+            Some("1111111111114111811111111111111f"),
+        ),
+        // --last wins over an id
+        (&["--resume", H1, "--last"], None),
+        (&["--resume", "--last"], None),
+        (&["--resume", "nope"], None),
+        (&["--resume", H1, "--resume", H2], None),
+        (&["--", "--resume", H1], None),
+    ] {
+        assert_eq!(o.recorded_id(&strings(args)).as_deref(), want, "{args:?}");
+    }
+    for (args, want) in [
+        (&["--resume", "--last"][..], true),
+        (&["--resume", H1, "--last"], true),
+        (&["--resume", "nope"], true),
+        (&["--resume", H1, "--resume", H2], true),
+        (&["--resume", H1], false),
+        (&["-t", "x"], false),
+        (&[], false),
+    ] {
+        assert_eq!(o.resumes_unnamed(&strings(args)), want, "{args:?}");
+    }
+}
+
+#[test]
+fn openhands_finds_the_conversation_born_in_this_folder() {
+    let home = TempDir::new();
+    let h = home.path();
+    let (old, late) = (now() - MIN, now() + Duration::from_secs(3));
+    oh_conv(h, H1, "/w", "finished", Some(old), old);
+    oh_conv(h, H2, "/w", "idle", Some(late), late);
+    oh_conv(h, H3, "/elsewhere", "running", Some(late), late);
+    let got = openhands().find(&pod(Some(h))).unwrap().unwrap();
+    assert_eq!(got.sid, H2);
+    assert!(
+        got.busy_known && !got.busy && !got.empty && !got.pinned,
+        "{got:?}"
+    );
+    assert!(got.active.is_some());
+    for (status, busy) in [
+        ("running", true),
+        ("finished", false),
+        ("paused", false),
+        ("error", false),
+        ("stuck", false),
+    ] {
+        oh_conv(h, H2, "/w", status, Some(late), late);
+        let got = openhands().find(&pod(Some(h))).unwrap().unwrap();
+        assert!(
+            got.busy_known && got.busy == busy && !got.pinned,
+            "{status}: {got:?}"
+        );
+    }
+    // waiting on the user's approval: a thaw might run the action unapproved, so it pins
+    oh_conv(h, H2, "/w", "waiting_for_confirmation", Some(late), late);
+    let got = openhands().find(&pod(Some(h))).unwrap().unwrap();
+    assert!(
+        got.busy && got.pinned && !got.pinned_why.is_empty(),
+        "{got:?}"
+    );
+    // a status cryopod does not know: busy unknown
+    oh_conv(h, H2, "/w", "deleting", Some(late), late);
+    assert!(!openhands().find(&pod(Some(h))).unwrap().unwrap().busy_known);
+    // the recorded conversation, resumed (its state rewritten since)
+    let home = TempDir::new();
+    oh_conv(home.path(), H1, "/w", "idle", Some(old), late);
+    let mut p = pod(Some(home.path()));
+    p.recorded = Some(H1.into());
+    assert_eq!(openhands().find(&p).unwrap().unwrap().sid, H1);
+}
+
+#[test]
+fn openhands_refuses_to_guess() {
+    let o = openhands();
+    let home = TempDir::new();
+    let h = home.path();
+    let (old, late) = (now() - MIN, now() + Duration::from_secs(3));
+    // nothing written yet (openhands writes on the first message): nothing
+    assert!(o.find(&pod(Some(h))).unwrap().is_none());
+    oh_conv(h, H1, "/w", "finished", Some(old), old);
+    assert!(o.find(&pod(Some(h))).unwrap().is_none());
+    // a new conversation folder with no state yet (a /new): it cannot be placed, refuse
+    oh_conv(h, H2, "/w", "idle", Some(late), late);
+    fs::create_dir_all(h.join(H3).join("events")).unwrap();
+    assert!(ambiguous(&o.find(&pod(Some(h)))));
+    // two new conversations here: refuse
+    oh_conv(h, H3, "/w", "idle", Some(late), late);
+    assert!(ambiguous(&o.find(&pod(Some(h)))));
+    // an older conversation was opened since the pod started (/history): refuse
+    let home = TempDir::new();
+    let h = home.path();
+    oh_conv(h, H1, "/w", "idle", Some(old), late);
+    oh_conv(h, H2, "/w", "idle", Some(late), late);
+    assert!(ambiguous(&o.find(&pod(Some(h)))));
+    // a recorded pod and a new conversation: refuse
+    oh_conv(h, H1, "/w", "idle", Some(old), old);
+    let mut p = pod(Some(h));
+    p.recorded = Some(H1.into());
+    assert!(ambiguous(&o.find(&p)));
+    // --resume --last: refuse
+    let mut p = pod(Some(h));
+    p.unknown_resume = true;
+    assert!(ambiguous(&o.find(&p)));
+    // a rival pod here started first
+    let home = TempDir::new();
+    oh_conv(home.path(), H2, "/w", "idle", Some(late), late);
+    let mut p = pod(Some(home.path()));
+    p.rivals = vec![Rival {
+        id: 9,
+        started: now(),
+        sid: String::new(),
+    }];
+    assert!(ambiguous(&o.find(&p)));
+    // a broken state file on a new conversation refuses
+    write(home.path().join(H2).join("base_state.json"), "{");
+    assert!(ambiguous(&o.find(&pod(Some(home.path())))));
+}
+
+/// The openhands CLI writes a conversation on the first message: one from before anyone typed into the
+/// pod is another run's (`openhands --headless -t`), unless the pod started with `-t`/`-f`.
+#[test]
+fn openhands_needs_a_key_typed_before_the_conversation() {
+    let home = TempDir::new();
+    let late = now() + Duration::from_secs(3);
+    oh_conv(home.path(), H2, "/w", "idle", Some(late), late);
+    let mut p = pod(Some(home.path()));
+    p.typed = None;
+    assert!(openhands().find(&p).unwrap().is_none(), "nothing typed yet");
+    p.typed = Some(now() + MIN);
+    assert!(
+        openhands().find(&p).unwrap().is_none(),
+        "born before the first key"
+    );
+    for args in [&["-t", "fix it"][..], &["--file=task.md"]] {
+        p.args = strings(args);
+        assert_eq!(openhands().find(&p).unwrap().unwrap().sid, H2, "{args:?}");
+    }
+}
+
+#[test]
+fn openhands_home_follows_its_env() {
+    let _lock = env_lock();
+    let keys = [
+        "OPENHANDS_CONVERSATIONS_DIR",
+        "OPENHANDS_PERSISTENCE_DIR",
+        "HOME",
+    ];
+    let old = keys.map(|k| (k, env::var_os(k)));
+    env::set_var("HOME", "/h");
+    env::remove_var("OPENHANDS_CONVERSATIONS_DIR");
+    env::remove_var("OPENHANDS_PERSISTENCE_DIR");
+    assert_eq!(
+        openhands().home(),
+        Some(PathBuf::from("/h/.openhands/conversations"))
+    );
+    env::set_var("OPENHANDS_PERSISTENCE_DIR", "/p");
+    assert_eq!(openhands().home(), Some(PathBuf::from("/p/conversations")));
+    env::set_var("OPENHANDS_CONVERSATIONS_DIR", "/c");
+    assert_eq!(openhands().home(), Some(PathBuf::from("/c")));
+    for (k, v) in old {
+        match v {
+            Some(v) => env::set_var(k, v),
+            None => env::remove_var(k),
+        }
+    }
+}
+
+#[test]
+fn openhands_resume_argv() {
+    let o = openhands();
+    let full = Info {
+        sid: H2.into(),
+        ..Info::default()
+    };
+    for (args, want) in [
+        (&[][..], format!("openhands --resume {H2}")),
+        (
+            &["--always-approve"],
+            format!("openhands --always-approve --resume {H2}"),
+        ),
+        (
+            &["--resume", H1, "--llm-approve"],
+            format!("openhands --llm-approve --resume {H2}"),
+        ),
+        (
+            &["--resume", "--last", "--override-with-envs"],
+            format!("openhands --override-with-envs --resume {H2}"),
+        ),
+        (
+            &["-t", "fix the bug", "--yolo"],
+            format!("openhands --yolo --resume {H2}"),
+        ),
+        (
+            &["-f", "task.md", "--exit-without-confirmation"],
+            format!("openhands --exit-without-confirmation --resume {H2}"),
+        ),
+        (
+            &["--task=x", "--", "-t"],
+            format!("openhands --resume {H2}"),
+        ),
+    ] {
+        assert_eq!(
+            o.resume_argv("openhands", &strings(args), &full).join(" "),
+            want,
+            "{args:?}"
+        );
+    }
 }
 

@@ -1039,7 +1039,7 @@ fn interactive_and_recorded() {
         Some("ses_1")
     );
     assert!(new("nope", Path::new("x"), Path::new("")).is_none());
-    assert_eq!(names().len(), 12);
+    assert_eq!(names().len(), 13);
     assert!(names()
         .into_iter()
         .all(|n| new(n, Path::new("x"), Path::new("")).is_some()));

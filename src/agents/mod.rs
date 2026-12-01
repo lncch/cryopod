@@ -13,6 +13,7 @@ mod hermes;
 mod kimi;
 mod md5;
 mod opencode;
+mod openhands;
 mod qwen;
 #[cfg(test)]
 mod tests;
@@ -214,7 +215,7 @@ pub(crate) trait Agent: Send + Sync {
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String>;
 }
 
-pub(crate) fn names() -> [&'static str; 12] {
+pub(crate) fn names() -> [&'static str; 13] {
     [
         "claude",
         "codex",
@@ -228,6 +229,7 @@ pub(crate) fn names() -> [&'static str; 12] {
         "crush",
         "cursor-agent",
         "goose",
+        "openhands",
     ]
 }
 
@@ -246,6 +248,7 @@ pub(crate) fn new(name: &str, bin: &Path, state_dir: &Path) -> Option<Box<dyn Ag
         "crush" => Box::new(crush::Crush::new(bin, state_dir)),
         "cursor-agent" => Box::new(cursor::Cursor::new(bin, state_dir)),
         "goose" => Box::new(goose::Goose::new(bin, state_dir)),
+        "openhands" => Box::new(openhands::OpenHands::new(bin, state_dir)),
         _ => return None,
     })
 }
