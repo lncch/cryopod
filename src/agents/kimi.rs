@@ -11,12 +11,15 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::{
-    born_after, flag_value, from_unix_ms_f64, has_flag, list, null_as_default, only, pick, Agent,
-    Base, FindError, Info, PodView,
+    born_after, from_unix_ms_f64, has_flag, list, named, null_as_default, only, pick, Agent, Base,
+    FindError, Info, Named, PodView,
 };
 use crate::help::Positionals;
 
 pub(super) struct Kimi(pub(super) Base);
+
+const SESSION: [&str; 4] = ["-S", "--session", "-r", "--resume"];
+const CONTINUE: [&str; 3] = ["-c", "--continue", "-C"];
 
 impl Kimi {
     pub(super) fn new(bin: &Path, state_dir: &Path) -> Kimi {
@@ -122,16 +125,15 @@ impl Agent for Kimi {
     }
 
     fn recorded_id(&self, args: &[String]) -> Option<String> {
-        flag_value(args, &["-S", "--session", "-r", "--resume"])
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned)
+        match named(args, &SESSION) {
+            Named::Id(v) if !has_flag(args, &CONTINUE) => Some(v.to_owned()),
+            _ => None,
+        }
     }
 
     /// `-S` with no id opens a picker; `-c`/`-C` take the last session of the folder.
     fn resumes_unnamed(&self, args: &[String]) -> bool {
-        let picker = has_flag(args, &["-S", "--session", "-r", "--resume"])
-            && self.recorded_id(args).is_none();
-        picker || has_flag(args, &["-c", "--continue", "-C"])
+        has_flag(args, &CONTINUE) || named(args, &SESSION) == Named::Unnamed
     }
 
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {

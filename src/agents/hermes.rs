@@ -13,8 +13,8 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use super::{
-    born_after, flag_value, from_unix_secs_f64, has_flag, list, only, open_ro, pick, rows, unix_ms,
-    Agent, Base, FindError, Info, PodView, Row,
+    born_after, clean_path, from_unix_secs_f64, has_flag, list, named, only, open_ro, pick, rows,
+    unix_ms, Agent, Base, FindError, Info, Named, PodView, Row,
 };
 use crate::help::{self, Positionals};
 
@@ -174,16 +174,22 @@ fn live_tip(con: &Connection, start: Row) -> Result<Row, FindError> {
 /// The folder rule: the one chat row born in the pod's folder after it started, or the
 /// recorded session, through `pick` (rivals, unnamed resumes).
 fn by_folder(con: &Connection, pod: &PodView) -> Result<Option<Row>, FindError> {
-    let sql = "SELECT * FROM sessions WHERE cwd = ?1 AND started_at >= ?2 AND COALESCE(source, '') NOT IN ('oneshot', 'tool')";
+    // `-w` runs in a new worktree folder cryopod does not know
+    if has_flag(&pod.args, &["-w", "--worktree"]) {
+        return Ok(None);
+    }
+    let folder = match named(&pod.args, &["--in"]) {
+        Named::Absent => pod.cwd.clone(),
+        Named::Id(dir) => clean_path(&Path::new(&pod.cwd).join(dir))
+            .to_string_lossy()
+            .into_owned(),
+        Named::Unnamed => return Ok(None),
+    };
+    // A row with a parent continues another session (compression, a fork): never a chat born
+    // here. It is reached only through the chain of a session the pod is known to hold.
+    let sql = "SELECT * FROM sessions WHERE cwd = ?1 AND started_at >= ?2 AND COALESCE(parent_session_id, '') = '' AND COALESCE(source, '') NOT IN ('oneshot', 'tool')";
     let floor = unix_ms(born_after(pod.started)) / 1000;
-    let born = rows(con, sql, rusqlite::params![pod.cwd, floor])?;
-    let ids: HashSet<String> = born.iter().map(|r| r.str("id").to_owned()).collect();
-    // a compression child continues a fresh row: count the chat once
-    let fresh = born
-        .iter()
-        .filter(|r| !forked(r) && !ids.contains(r.str("parent_session_id")))
-        .cloned()
-        .collect();
+    let fresh = rows(con, sql, rusqlite::params![folder, floor])?;
     let recorded = pod.recorded_id();
     let rec = if recorded.is_empty() {
         None
@@ -192,6 +198,14 @@ fn by_folder(con: &Connection, pod: &PodView) -> Result<Option<Row>, FindError> 
     };
     let born = |r: &Row| r.secs("started_at");
     pick(fresh, rec, pod, |r| r.str("id"), born, "hermes")
+}
+
+const RESUME: [&str; 2] = ["-r", "--resume"];
+const CONTINUE: [&str; 2] = ["-c", "--continue"];
+
+/// `--resume latest` and `--resume @<name>` pick a session by position or name, not by id.
+fn by_position(v: &str) -> bool {
+    v == "latest" || v.starts_with('@')
 }
 
 /// Whether Hermes runs in a named profile's home that cryopod did not find a lease in.
@@ -208,23 +222,37 @@ impl Agent for Hermes {
 
     /// Bare `hermes` and `hermes chat` start a chat; every other subcommand does not.
     fn interactive(&self, args: &[String]) -> bool {
+        // `-c NAME`: the name is the value of -c, not a subcommand
+        let mut words: Vec<String> = Vec::new();
+        let mut it = args.iter().peekable();
+        while let Some(a) = it.next() {
+            words.push(a.clone());
+            if CONTINUE.contains(&a.as_str()) {
+                it.next_if(|v| !v.starts_with('-'));
+            }
+        }
         self.0.interactive(args)
-            && help::positionals(args, &self.0.help(&[]).flags)
+            && help::positionals(&words, &self.0.help(&[]).flags)
                 .first()
                 .is_none_or(|w| w == "chat")
     }
 
     fn recorded_id(&self, args: &[String]) -> Option<String> {
-        flag_value(args, &["-r", "--resume"])
-            .filter(|v| !v.is_empty() && *v != "latest" && !v.starts_with('@'))
-            .map(str::to_owned)
+        match named(args, &RESUME) {
+            Named::Id(v) if !by_position(v) && !has_flag(args, &CONTINUE) => Some(v.to_owned()),
+            _ => None,
+        }
     }
 
     /// `--resume latest`, `@...` and `-c` (a name resolves to the newest of a chain) name no
     /// exact session.
     fn resumes_unnamed(&self, args: &[String]) -> bool {
-        let by_position = has_flag(args, &["-r", "--resume"]) && self.recorded_id(args).is_none();
-        by_position || has_flag(args, &["-c", "--continue"])
+        has_flag(args, &CONTINUE)
+            || match named(args, &RESUME) {
+                Named::Absent => false,
+                Named::Unnamed => true,
+                Named::Id(v) => by_position(v),
+            }
     }
 
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {

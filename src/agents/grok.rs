@@ -12,8 +12,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::{
-    born_after, flag_value, has_flag, is_uuid, list, null_as_default, only, Agent, Base, FindError,
-    Info, PodView,
+    born_after, list, null_as_default, only, uuid_resume, Agent, Base, FindError, Info, PodView,
 };
 use crate::help::Positionals;
 
@@ -62,10 +61,13 @@ struct Active {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Summary {
+    #[serde(rename = "session_summary")]
     #[serde(deserialize_with = "null_as_default")]
-    session_summary: String,
+    title: String,
     #[serde(deserialize_with = "null_as_default")]
     updated_at: String,
+    /// `None` when absent: only a written 0 says the session has no messages.
+    num_messages: Option<u64>,
 }
 
 fn rfc3339(s: &str) -> Option<SystemTime> {
@@ -80,22 +82,13 @@ impl Agent for Grok {
     }
 
     /// `--session-id` names a new session; `--resume`/`--load` name one only by UUID (any other
-    /// value matches titles). `--fork-session` without `--session-id` makes a new random id.
+    /// value matches titles); `--fork-session` makes a new session.
     fn recorded_id(&self, args: &[String]) -> Option<String> {
-        if let Some(id) = flag_value(args, &["-s", "--session-id"]).filter(|v| !v.is_empty()) {
-            return Some(id.to_owned());
-        }
-        if has_flag(args, &["--fork-session"]) {
-            return None;
-        }
-        flag_value(args, &["-r", "--resume", "--load"])
-            .filter(|v| is_uuid(v))
-            .map(str::to_owned)
+        uuid_resume(args, &["-s", "--session-id"], &["-r", "--resume", "--load"]).0
     }
 
     fn resumes_unnamed(&self, args: &[String]) -> bool {
-        let resumes = has_flag(args, &["-r", "--resume", "-c", "--continue"]);
-        resumes && self.recorded_id(args).is_none()
+        uuid_resume(args, &["-s", "--session-id"], &["-r", "--resume", "--load"]).1
     }
 
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {
@@ -115,17 +108,19 @@ impl Agent for Grok {
         let Some(sid) = only(mine.map(|e| e.session_id), "grok")?.filter(|s| !s.is_empty()) else {
             return Ok(None);
         };
-        let summary = list(&home.join("sessions"), |_| true)
+        // No readable summary (not written yet, or mid-write): cryopod cannot tell an empty
+        // session from a full one, so it refuses rather than thaw into a new session.
+        let Some(summary) = list(&home.join("sessions"), |_| true)
             .into_iter()
             .find_map(|dir| fs::read(dir.join(&sid).join("summary.json")).ok())
-            .and_then(|d| serde_json::from_slice::<Summary>(&d).ok());
+            .and_then(|d| serde_json::from_slice::<Summary>(&d).ok())
+        else {
+            return Ok(None);
+        };
         Ok(Some(Info {
-            title: summary
-                .as_ref()
-                .map(|s| s.session_summary.clone())
-                .unwrap_or_default(),
-            active: summary.as_ref().and_then(|s| rfc3339(&s.updated_at)),
-            empty: summary.is_none(),
+            active: rfc3339(&summary.updated_at),
+            empty: summary.num_messages == Some(0),
+            title: summary.title,
             sid,
             ..Info::default()
         }))

@@ -12,12 +12,16 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Deserialize;
 
 use super::{
-    born_after, clean_path, from_unix_ms_f64, null_as_default, pick, Agent, Base, FindError, Info,
-    PodView,
+    born_after, clean_path, from_unix_ms_f64, has_flag, named, null_as_default, pick, Agent, Base,
+    FindError, Info, Named, PodView,
 };
 use crate::help::{self, Positionals};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+
+const SESSION: [&str; 2] = ["-s", "--session"];
+const CONTINUE: [&str; 2] = ["-c", "--continue"];
+const FORK: [&str; 2] = ["--fork", "--cloud-fork"];
 
 /// The `Duration` is the `session list` deadline (a field so tests can shorten it); the `str`
 /// names the env var that overrides the binary (a test hook).
@@ -100,24 +104,22 @@ impl Agent for OpenCode {
         &self.0
     }
 
+    /// `-s <id>`; a fork (`--fork`, kilo's `--cloud-fork`) makes a new session instead.
     fn recorded_id(&self, args: &[String]) -> Option<String> {
-        for (i, a) in args.iter().enumerate() {
-            let (name, val) = a.split_once('=').unwrap_or((a, ""));
-            if name == "-s" || name == "--session" {
-                let val = if val.is_empty() {
-                    args.get(i + 1).map_or("", String::as_str)
-                } else {
-                    val
-                };
-                return Some(val.to_owned()).filter(|v| !v.is_empty());
-            }
+        if has_flag(args, &FORK) {
+            return None;
         }
-        None
+        match named(args, &SESSION) {
+            Named::Id(v) if !has_flag(args, &CONTINUE) => Some(v.to_owned()),
+            _ => None,
+        }
     }
 
-    /// `-c` / `--continue` takes the last session, by position.
+    /// `-c` / `--continue` takes the last session, by position; so does an `-s` naming none. A
+    /// fork is a new session, which the born-after rule finds.
     fn resumes_unnamed(&self, args: &[String]) -> bool {
-        args.iter().any(|a| a == "-c" || a == "--continue")
+        !has_flag(args, &FORK)
+            && (has_flag(args, &CONTINUE) || named(args, &SESSION) == Named::Unnamed)
     }
 
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {

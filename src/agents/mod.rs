@@ -404,28 +404,96 @@ fn is_uuid(s: &str) -> bool {
         })
 }
 
-/// Whether one of `names` is in `args` (`--flag` or `--flag=value`).
-fn has_flag(args: &[String], names: &[&str]) -> bool {
-    args.iter()
-        .any(|a| names.contains(&a.split_once('=').map_or(a.as_str(), |(n, _)| n)))
+/// The words before `--`; everything after it is a prompt.
+fn before_dashes(args: &[String]) -> &[String] {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    &args[..end]
 }
 
-/// The value of the first of `names` in `args`: `--flag=v` or `--flag v`. `Some("")` when the
-/// flag has no value (it is last, or the next word is a flag); `None` when it is not given.
-fn flag_value<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
-    args.iter().enumerate().find_map(|(i, a)| {
-        let (name, val) = a
-            .split_once('=')
-            .map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
-        names.contains(&name).then(|| {
-            val.unwrap_or_else(|| {
-                args.get(i + 1)
-                    .map(String::as_str)
-                    .filter(|v| !v.starts_with('-'))
-                    .unwrap_or_default()
-            })
-        })
-    })
+/// The flag name of word `a`: `--flag=value` gives `--flag`.
+fn flag_name(a: &str) -> &str {
+    a.split_once('=').map_or(a, |(n, _)| n)
+}
+
+/// `a` is an attached value or a bundle of short flags (`-rlatest`, `-yc`) that holds the
+/// letter of one of the short flags in `names`. Without the agent's flag table cryopod cannot
+/// tell a bundle from an attached value, so any such letter counts (the safe side: refuse).
+fn in_cluster(a: &str, names: &[&str]) -> bool {
+    let name = flag_name(a);
+    name.len() > 2
+        && name.starts_with('-')
+        && !name.starts_with("--")
+        && names
+            .iter()
+            .filter_map(|n| n.strip_prefix('-').filter(|l| l.len() == 1))
+            .any(|l| name[1..].contains(l))
+}
+
+/// Whether one of `names` is given before `--`: `--flag`, `--flag=value`, or a short one inside
+/// a cluster (`-yc` holds `-c`).
+fn has_flag(args: &[String], names: &[&str]) -> bool {
+    before_dashes(args)
+        .iter()
+        .any(|a| names.contains(&flag_name(a)) || in_cluster(a, names))
+}
+
+/// What `args` say about a group of flags that name a session (like `-r`, `--resume`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Named<'a> {
+    /// None of them is given.
+    Absent,
+    /// Given, but naming no one session: without a value (empty, last, or followed by a flag),
+    /// inside a short cluster, or with two different values.
+    Unnamed,
+    /// Every time with this value.
+    Id(&'a str),
+}
+
+/// Reads the flags `names` before `--`: `--flag=v` or `--flag v`.
+fn named<'a>(args: &'a [String], names: &[&str]) -> Named<'a> {
+    let args = before_dashes(args);
+    let mut out = Named::Absent;
+    let mut words = args.iter().peekable();
+    while let Some(a) = words.next() {
+        let v = if names.contains(&flag_name(a)) {
+            match a.split_once('=') {
+                Some((_, v)) => v,
+                None => words
+                    .next_if(|n| !n.starts_with('-'))
+                    .map_or("", String::as_str),
+            }
+        } else if in_cluster(a, names) {
+            ""
+        } else {
+            continue;
+        };
+        out = match out {
+            Named::Absent if !v.is_empty() => Named::Id(v),
+            Named::Id(f) if f == v => Named::Id(f),
+            _ => Named::Unnamed,
+        };
+    }
+    out
+}
+
+/// For agents (grok, qwen) whose resume flag names a session only by UUID (other values match
+/// titles) and whose session-id flag names a new session: the recorded id, and whether the
+/// args resume without one name. A fork (`--fork-session`) makes a new session, which the
+/// born-after rule finds: neither.
+fn uuid_resume(args: &[String], session_id: &[&str], resume: &[&str]) -> (Option<String>, bool) {
+    if has_flag(args, &["--fork-session"]) {
+        return (None, false);
+    }
+    let (new, old) = (named(args, session_id), named(args, resume));
+    let cont = has_flag(args, &["-c", "--continue"]);
+    let id = match (new, old, cont) {
+        (Named::Id(v), Named::Absent, false) => Some(v.to_owned()),
+        (Named::Absent, Named::Id(v), false) if is_uuid(v) => Some(v.to_owned()),
+        _ => None,
+    };
+    let resumes = new != Named::Absent || old != Named::Absent || cont;
+    let unnamed = resumes && id.is_none();
+    (id, unnamed)
 }
 
 impl PodView {

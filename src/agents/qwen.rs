@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::{
-    born_after, flag_value, from_unix_ms_f64, from_unix_secs_f64, has_flag, is_uuid, list,
-    null_as_default, only, Agent, Base, FindError, Info, PodView,
+    born_after, from_unix_ms_f64, from_unix_secs_f64, list, null_as_default, only, uuid_resume,
+    Agent, Base, FindError, Info, PodView,
 };
 use crate::help::{self, Positionals};
 
@@ -48,8 +48,6 @@ struct Record {
     #[serde(rename = "sessionId")]
     #[serde(deserialize_with = "null_as_default")]
     session_id: String,
-    #[serde(deserialize_with = "null_as_default")]
-    cwd: String,
     /// Milliseconds.
     #[serde(rename = "startedAt")]
     #[serde(deserialize_with = "null_as_default")]
@@ -64,8 +62,6 @@ struct Sidecar {
     pid: i64,
     #[serde(deserialize_with = "null_as_default")]
     session_id: String,
-    #[serde(deserialize_with = "null_as_default")]
-    work_dir: String,
     /// Seconds.
     #[serde(deserialize_with = "null_as_default")]
     started_at: f64,
@@ -83,53 +79,38 @@ impl Agent for Qwen {
         &self.0
     }
 
-    /// A bare `qwen "question"` answers and exits; `-i` keeps it interactive.
+    /// A bare `qwen "question"` answers and exits; `-i` (a value flag) keeps it interactive.
     fn interactive(&self, args: &[String]) -> bool {
-        self.0.interactive(args)
-            && (has_flag(args, &["-i", "--prompt-interactive"])
-                || help::positionals(args, &self.0.help(&[]).flags).is_empty())
+        self.0.interactive(args) && help::positionals(args, &self.0.help(&[]).flags).is_empty()
     }
 
     /// `--session-id` names a new session; `--resume` names one only by UUID (other values
-    /// match titles); `--fork-session` makes a new random id.
+    /// match titles); `--fork-session` makes a new session.
     fn recorded_id(&self, args: &[String]) -> Option<String> {
-        if let Some(id) = flag_value(args, &["--session-id"]).filter(|v| !v.is_empty()) {
-            return Some(id.to_owned());
-        }
-        if has_flag(args, &["--fork-session"]) {
-            return None;
-        }
-        flag_value(args, &["-r", "--resume"])
-            .filter(|v| is_uuid(v))
-            .map(str::to_owned)
+        uuid_resume(args, &["--session-id"], &["-r", "--resume"]).0
     }
 
     fn resumes_unnamed(&self, args: &[String]) -> bool {
-        let resumes = has_flag(args, &["-r", "--resume", "-c", "--continue"]);
-        resumes && self.recorded_id(args).is_none()
+        uuid_resume(args, &["--session-id"], &["-r", "--resume"]).1
     }
 
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {
         let Some(home) = self.0.home_of(pod) else {
             return Ok(None);
         };
-        let runtime = pod
-            .home
-            .clone()
-            .or_else(|| {
-                env::var_os("QWEN_RUNTIME_DIR")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-            })
-            .unwrap_or_else(|| home.clone());
+        // The agent inherits the pod's environment, so QWEN_RUNTIME_DIR here is the agent's;
+        // the pod's home is QWEN_HOME (sessions/<pid>.json lives there either way).
+        let runtime = env::var_os("QWEN_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| home.clone(), PathBuf::from);
         let floor = born_after(pod.started);
-        let records: Vec<(String, String)> = pod
+        let records: Vec<String> = pod
             .pids()
             .filter_map(|pid| {
                 let data = fs::read(home.join("sessions").join(format!("{pid}.json"))).ok()?;
                 let r: Record = serde_json::from_slice(&data).ok()?;
                 let fresh = from_unix_ms_f64(r.started_at).is_some_and(|t| t >= floor);
-                (r.pid == i64::from(pid) && fresh).then_some((r.session_id, r.cwd))
+                (r.pid == i64::from(pid) && fresh).then_some(r.session_id)
             })
             .collect();
         let found = if records.is_empty() {
@@ -145,28 +126,32 @@ impl Agent for Qwen {
                     pod.pids().any(|p| i64::from(p) == s.pid)
                         && from_unix_secs_f64(s.started_at).is_some_and(|t| t >= floor)
                 })
-                .map(|s| (s.session_id, s.work_dir))
+                .map(|s| s.session_id)
                 .collect()
         } else {
             records
         };
-        let cwd = found.first().map(|(_, c)| c.clone()).unwrap_or_default();
-        let Some(sid) = only(found.into_iter().map(|(s, _)| s), "qwen")?.filter(|s| !s.is_empty())
+        let Some(sid) = only(found, "qwen")?.filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        // The transcript may sit under any project folder (a /cd, another spelling of the cwd).
+        // None means cryopod cannot tell an empty chat from a missing one: refuse, never "empty".
+        let transcript = format!("{sid}.jsonl");
+        let Some(active) = list(&runtime.join("projects"), |_| true)
+            .into_iter()
+            .filter_map(|dir| {
+                fs::metadata(dir.join("chats").join(&transcript))
+                    .ok()?
+                    .modified()
+                    .ok()
+            })
+            .max()
         else {
             return Ok(None);
         };
-        let cwd = if cwd.is_empty() { pod.cwd.clone() } else { cwd };
-        let transcript = runtime
-            .join("projects")
-            .join(project(&cwd))
-            .join("chats")
-            .join(format!("{sid}.jsonl"));
-        let active = fs::metadata(transcript).and_then(|m| m.modified()).ok();
         Ok(Some(Info {
             sid,
-            active,
-            // no transcript yet: nothing to resume
-            empty: active.is_none(),
+            active: Some(active),
             ..Info::default()
         }))
     }

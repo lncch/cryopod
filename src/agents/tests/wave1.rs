@@ -190,13 +190,12 @@ fn grok_refuses_what_it_cannot_prove() {
         ]),
     );
     assert!(ambiguous(&g.find(&pod_of(&home, 4242))));
-    // a session with no summary yet has nothing to resume
+    // no summary yet: empty or not cannot be told, so no session (never a guessed "empty")
     grok_entries(
         &home,
         &json!([{"session_id": "s-3", "pid": 4242, "cwd": "/w", "opened_at": opened}]),
     );
-    let got = g.find(&pod_of(&home, 4242)).unwrap().unwrap();
-    assert!(got.sid == "s-3" && got.empty, "{got:?}");
+    assert!(g.find(&pod_of(&home, 4242)).unwrap().is_none());
     // a broken registry is no registry
     write(home.path().join("active_sessions.json"), "{not json");
     assert!(g.find(&pod_of(&home, 4242)).unwrap().is_none());
@@ -432,6 +431,7 @@ fn qwen_args() {
 
 #[test]
 fn qwen_finds_the_session_in_its_pid_registry() {
+    let _env = crate::testutil::env_lock(); // find reads QWEN_RUNTIME_DIR
     let home = TempDir::new();
     let started = super::now_ms() + 1000;
     write(
@@ -461,6 +461,7 @@ fn qwen_finds_the_session_in_its_pid_registry() {
 
 #[test]
 fn qwen_falls_back_to_the_runtime_sidecar() {
+    let _env = crate::testutil::env_lock(); // find reads QWEN_RUNTIME_DIR
     let home = TempDir::new();
     let started = now_secs() + 1.0;
     let side = |sid: &str, pid: i32| {
@@ -471,8 +472,9 @@ fn qwen_falls_back_to_the_runtime_sidecar() {
     };
     side("q-2", 4242);
     side("q-other", 99);
+    write(home.path().join(format!("{QWEN_W}/q-2.jsonl")), "{}\n");
     let got = qwen().find(&pod_of(&home, 4242)).unwrap().unwrap();
-    assert!(got.sid == "q-2" && got.empty, "no transcript yet: {got:?}");
+    assert!(got.sid == "q-2" && !got.empty, "{got:?}");
     // two sidecars for this pod's process: refuse
     side("q-3", 4242);
     assert!(ambiguous(&qwen().find(&pod_of(&home, 4242))));
@@ -986,5 +988,376 @@ fn hermes_resume_argv() {
     assert_eq!(
         h.resume_argv("hermes", &strings(&["-r", "old", "-m", "x"]), &empty),
         ["hermes", "-m", "x"]
+    );
+}
+
+// ---- review round: one test per finding of the outside review (Gemini 4 Neon, 2026-12-01) ----
+
+fn names_none(a: &dyn Agent, args: &[&str]) -> bool {
+    a.recorded_id(&strings(args)).is_none()
+}
+
+/// #1: a compressed continuation of a session born before this pod is another chat's, not a
+/// fresh one; a pod recorded on the parent follows the chain to it.
+#[test]
+fn review_01_hermes_compression_child_is_never_a_fresh_root() {
+    let home = TempDir::new();
+    let t = now_secs();
+    hermes_db(
+        home.path(),
+        &[
+            (
+                "s-1",
+                "cli",
+                "/w",
+                t - 100.0,
+                Some(t + 5.0),
+                Some("compression"),
+                None,
+                9,
+                "",
+            ),
+            ("s-2", "cli", "/w", t + 5.0, None, None, Some("s-1"), 2, ""),
+        ],
+    );
+    let mut pod2 = pod_of(&home, 4242);
+    pod2.rivals = vec![super::super::Rival {
+        id: 1,
+        started: now() - 2 * MIN,
+        sid: "s-1".into(),
+    }];
+    assert!(
+        hermes().find(&pod2).unwrap().is_none(),
+        "pod 2 took pod 1's continuation"
+    );
+    let pod1 = PodView {
+        recorded: Some("s-1".into()),
+        ..pod_of(&home, 1)
+    };
+    assert_eq!(hermes().find(&pod1).unwrap().unwrap().sid, "s-2");
+}
+
+/// #2: the pod's home is `QWEN_HOME`; `QWEN_RUNTIME_DIR` (inherited by the agent) holds the
+/// transcripts.
+#[test]
+fn review_02_qwen_reads_qwen_runtime_dir_inside_a_pod() {
+    let _env = crate::testutil::env_lock();
+    let (home, rt) = (TempDir::new(), TempDir::new());
+    write(
+        home.path().join("sessions/4242.json"),
+        &json!({"pid": 4242, "sessionId": "q-1", "cwd": "/w", "startedAt": super::now_ms() + 1000})
+            .to_string(),
+    );
+    write(rt.path().join(format!("{QWEN_W}/q-1.jsonl")), "{}\n");
+    std::env::set_var("QWEN_RUNTIME_DIR", rt.path());
+    let got = qwen().find(&pod_of(&home, 4242));
+    std::env::remove_var("QWEN_RUNTIME_DIR");
+    let got = got.unwrap().unwrap();
+    assert!(got.sid == "q-1" && !got.empty, "{got:?}");
+}
+
+/// #3: --fork / --cloud-fork / --fork-session start a new session: no recorded id, and not an
+/// unnamed resume, so the born-after-start rule finds the fork.
+#[test]
+fn review_03_fork_flags_record_no_session() {
+    let _env = crate::testutil::env_lock();
+    let k = kilo(Path::new(""));
+    let o = OpenCode::new(Path::new(""), Path::new(""));
+    for args in [
+        &["-s", "ses_orig", "--fork"][..],
+        &["-s", "ses_orig", "--cloud-fork"],
+        &["-c", "--fork"],
+    ] {
+        assert!(
+            names_none(&k, args) && !k.resumes_unnamed(&strings(args)),
+            "kilo {args:?}"
+        );
+    }
+    let args = &["-s", "ses_orig", "--fork"][..];
+    assert!(
+        names_none(&o, args) && !o.resumes_unnamed(&strings(args)),
+        "opencode"
+    );
+    let args = &["-r", UUID, "--fork-session"][..];
+    assert!(
+        names_none(&grok(), args) && !grok().resumes_unnamed(&strings(args)),
+        "grok"
+    );
+    assert!(
+        names_none(&qwen(), args) && !qwen().resumes_unnamed(&strings(args)),
+        "qwen"
+    );
+    // the fork, born after the pod started, is the pod's session
+    let ms = super::now_ms();
+    let dir = TempDir::new();
+    let d = dir.path().to_str().unwrap();
+    let bin = fake_kilo(
+        &dir,
+        &json!([{"id": "ses_orig", "created": ms - 999_999, "directory": d}, {"id": "ses_fork", "created": ms + 500, "directory": d}]),
+    );
+    let args = strings(&["-s", "ses_orig", "--fork"]);
+    let p = PodView {
+        recorded: kilo(&bin).recorded_id(&args),
+        args,
+        ..dir_pod(&dir)
+    };
+    assert_eq!(kilo(&bin).find(&p).unwrap().unwrap().sid, "ses_fork");
+}
+
+/// #4: a resume flag given twice with different values (or once without a value) names no
+/// session; the same value twice still does.
+#[test]
+fn review_04_a_resume_flag_given_twice_is_unnamed() {
+    let k = kilo(Path::new(""));
+    let cases: [(&dyn Agent, &[&str]); 6] = [
+        (&kimi(), &["-S", "session_1", "-S", "session_2"]),
+        (&kimi(), &["-S", "session_1", "-S"]),
+        (&hermes(), &["-r", "s1", "-r", "s2"]),
+        (&hermes(), &["-r", "s1", "-r", "latest"]),
+        (&k, &["-s", "ses_1", "-s", "ses_2"]),
+        (
+            &grok(),
+            &[
+                "-r",
+                UUID,
+                "--resume",
+                "123e4567-e89b-12d3-a456-426614174999",
+            ],
+        ),
+    ];
+    for (a, args) in cases {
+        assert!(
+            names_none(a, args) && a.resumes_unnamed(&strings(args)),
+            "{} {args:?}",
+            a.name()
+        );
+    }
+    assert_eq!(
+        kimi()
+            .recorded_id(&strings(&["-S", "a", "--session=a"]))
+            .as_deref(),
+        Some("a")
+    );
+}
+
+/// #5: yargs reads `--continue=true` as -c; an empty session value is unnamed, never the next flag.
+#[test]
+fn review_05_opencode_flags_read_like_yargs() {
+    let k = kilo(Path::new(""));
+    assert!(k.resumes_unnamed(&strings(&["--continue=true"])));
+    for args in [&["--session=", "-m", "a/b"][..], &["-s", "-m", "a/b"]] {
+        assert!(
+            names_none(&k, args) && k.resumes_unnamed(&strings(args)),
+            "{args:?}"
+        );
+    }
+}
+
+/// #6: the transcript may sit under another project folder (another cwd spelling); none at all
+/// means refuse, never "empty".
+#[test]
+fn review_06_qwen_finds_the_transcript_in_any_project_and_never_guesses_empty() {
+    let _env = crate::testutil::env_lock(); // find reads QWEN_RUNTIME_DIR
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/4242.json"),
+        &json!({"pid": 4242, "sessionId": "q-1", "cwd": "/tmp/x", "startedAt": super::now_ms() + 1000}).to_string(),
+    );
+    let log = home.path().join("projects/-private-tmp-x/chats/q-1.jsonl");
+    write(&log, "{}\n");
+    let got = qwen().find(&pod_of(&home, 4242)).unwrap().unwrap();
+    assert!(got.sid == "q-1" && !got.empty, "{got:?}");
+    fs::remove_file(&log).unwrap();
+    assert!(qwen().find(&pod_of(&home, 4242)).unwrap().is_none());
+}
+
+/// #7: yargs puts `[string]` on the wrapped line: `-i` takes a value, so `-i mcp` is not the
+/// `mcp` subcommand.
+#[test]
+fn review_07_qwen_wrapped_string_flag_takes_a_value() {
+    assert!(qwen().interactive(&strings(&["-i", "mcp"])));
+}
+
+/// #8: attached values and bundled short flags that involve a resume, session, profile or
+/// continue letter name no session, and a resume never keeps them.
+#[test]
+fn review_08_attached_and_bundled_short_flags_refuse() {
+    let uuid_r = format!("-r{UUID}");
+    let uuid_s = format!("-s{UUID}");
+    let cases: [(&dyn Agent, &[&str]); 6] = [
+        (&kimi(), &["-yc"]),
+        (&kimi(), &["-Ssession_1"]),
+        (&hermes(), &["-vc"]),
+        (&hermes(), &["-rlatest"]),
+        (&grok(), &[uuid_r.as_str()]),
+        (&grok(), &[uuid_s.as_str()]),
+    ];
+    for (a, args) in cases {
+        assert!(
+            names_none(a, args) && a.resumes_unnamed(&strings(args)),
+            "{} {args:?}",
+            a.name()
+        );
+    }
+    let sid = info("SID");
+    assert_eq!(
+        kimi().resume_argv("kimi", &strings(&["-yc", "-m", "k2"]), &sid),
+        ["kimi", "-m", "k2", "-S", "SID"]
+    );
+    assert_eq!(
+        kimi().resume_argv("kimi", &strings(&["-Ssession_1"]), &sid),
+        ["kimi", "-S", "SID"]
+    );
+    assert_eq!(
+        hermes().resume_argv("hermes", &strings(&["-qhi", "-m", "x"]), &sid),
+        ["hermes", "-m", "x", "--resume", "SID"]
+    );
+    assert_eq!(
+        hermes().resume_argv("hermes", &strings(&["-rlatest"]), &sid),
+        ["hermes", "--resume", "SID"]
+    );
+    assert_eq!(
+        grok().resume_argv("grok", &strings(&[&uuid_r, "-m", "x"]), &sid),
+        ["grok", "-m", "x", "--resume", "SID"]
+    );
+    // `hermes -pcoder` runs in the coder profile: without a lease there, no session
+    let home = TempDir::new();
+    hermes_db(
+        home.path(),
+        &[(
+            "g-1",
+            "cli",
+            "/w",
+            now_secs() + 1.0,
+            None,
+            None,
+            None,
+            2,
+            "",
+        )],
+    );
+    let p = PodView {
+        args: strings(&["-pcoder"]),
+        ..pod_of(&home, 4242)
+    };
+    assert!(hermes().find(&p).unwrap().is_none());
+}
+
+/// #9: a bare `--resume` (Qwen's picker) does not swallow the next flag.
+#[test]
+fn review_09_qwen_bare_resume_keeps_the_next_flag() {
+    let sid = info("SID");
+    assert_eq!(
+        qwen().resume_argv("qwen", &strings(&["--resume", "-m", "qwen3-coder"]), &sid),
+        ["qwen", "-m", "qwen3-coder", "--resume", "SID"]
+    );
+    assert_eq!(
+        qwen().resume_argv("qwen", &strings(&["-r", "--yolo"]), &sid),
+        ["qwen", "--yolo", "--resume", "SID"]
+    );
+}
+
+/// #10: a summary that cannot be read or parsed refuses; only `num_messages: 0` is empty.
+#[test]
+fn review_10_grok_never_guesses_empty() {
+    let home = TempDir::new();
+    let opened = rfc3339(now() + Duration::from_secs(1));
+    grok_entries(
+        &home,
+        &json!([{"session_id": "s-1", "pid": 4242, "cwd": "/w", "opened_at": opened}]),
+    );
+    let summary = home.path().join("sessions/%2Fw/s-1/summary.json");
+    write(&summary, "{half written");
+    assert!(
+        grok().find(&pod_of(&home, 4242)).unwrap().is_none(),
+        "unparseable"
+    );
+    write(
+        &summary,
+        &json!({"session_summary": "", "updated_at": opened, "num_messages": 0}).to_string(),
+    );
+    assert!(
+        grok().find(&pod_of(&home, 4242)).unwrap().unwrap().empty,
+        "no messages"
+    );
+}
+
+/// #11: `hermes -c NAME` is an interactive chat (resumed by name: unnamed).
+#[test]
+fn review_11_hermes_continue_by_name_is_interactive() {
+    for args in [
+        &["-c", "my chat"][..],
+        &["--continue", "work"],
+        &["chat", "-c", "work"],
+    ] {
+        assert!(hermes().interactive(&strings(args)), "{args:?}");
+        assert!(hermes().resumes_unnamed(&strings(args)), "{args:?}");
+    }
+}
+
+/// #12: `--in DIR` runs Hermes in DIR; `-w` in a worktree folder cryopod does not know.
+#[test]
+fn review_12_hermes_folder_rule_follows_in_and_refuses_worktrees() {
+    let home = TempDir::new();
+    let t = now_secs();
+    hermes_db(
+        home.path(),
+        &[
+            ("g-w", "cli", "/w", t + 1.0, None, None, None, 2, ""),
+            ("g-other", "cli", "/other", t + 1.0, None, None, None, 2, ""),
+            ("g-sub", "cli", "/w/sub", t + 1.0, None, None, None, 2, ""),
+        ],
+    );
+    let with = |args: &[&str]| PodView {
+        args: strings(args),
+        ..pod_of(&home, 4242)
+    };
+    assert_eq!(
+        hermes()
+            .find(&with(&["--in", "/other"]))
+            .unwrap()
+            .unwrap()
+            .sid,
+        "g-other"
+    );
+    assert_eq!(
+        hermes().find(&with(&["--in=sub"])).unwrap().unwrap().sid,
+        "g-sub"
+    );
+    assert!(hermes().find(&with(&["-w"])).unwrap().is_none());
+    assert!(hermes()
+        .find(&with(&["chat", "--worktree"]))
+        .unwrap()
+        .is_none());
+}
+
+/// #13: `--load` resumes too; a named resume plus `-c` is unnamed; nothing after `--` is a flag.
+#[test]
+fn review_13_mixed_flags_and_double_dash() {
+    let g = grok();
+    for args in [
+        &["--load", "my title"][..],
+        &["--load"],
+        &["-r", UUID, "-c"],
+    ] {
+        assert!(
+            names_none(&g, args) && g.resumes_unnamed(&strings(args)),
+            "grok {args:?}"
+        );
+    }
+    let args = &["-r", UUID, "-c"][..];
+    assert!(
+        names_none(&qwen(), args) && qwen().resumes_unnamed(&strings(args)),
+        "qwen"
+    );
+    // after `--` everything is the prompt
+    let args = &["--", "-r", UUID][..];
+    assert!(
+        names_none(&g, args) && !g.resumes_unnamed(&strings(args)),
+        "grok --"
+    );
+    assert!(
+        !qwen().interactive(&strings(&["--", "-i"])),
+        "qwen: `-i` after -- is a one-shot prompt"
     );
 }
