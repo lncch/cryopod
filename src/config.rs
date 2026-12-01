@@ -158,6 +158,7 @@ mod tests {
 
     #[test]
     fn load_reads_the_process_env() {
+        let _env = crate::testutil::env_lock();
         let d = TempDir::new();
         std::env::set_var("XDG_CONFIG_HOME", d.path());
         fs::create_dir_all(d.path().join("cryopod")).expect("mkdir");

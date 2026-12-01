@@ -555,7 +555,12 @@ fn request_and_reply_json_names() {
 #[test]
 fn go_reads_rust_pods() {
     if Command::new("go").arg("version").output().is_err() {
-        eprintln!("SKIPPED go_reads_rust_pods: `go` is not on PATH");
+        assert!(
+            std::env::var_os("CRYOPOD_SKIP_GO").is_some_and(|v| v == "1"),
+            "go_reads_rust_pods needs `go` on PATH (it is the Go-compatibility check); \
+             install Go, or set CRYOPOD_SKIP_GO=1 to skip on purpose"
+        );
+        eprintln!("SKIPPED go_reads_rust_pods: `go` is not on PATH and CRYOPOD_SKIP_GO=1");
         return;
     }
     let d = TempDir::new();
@@ -612,6 +617,7 @@ fn go_reads_rust_pods() {
 /// an env var; no other test reads `CRYOPOD_STATE`, and everything else passes a `Store`.
 #[test]
 fn free_functions_use_the_process_env() {
+    let _env = crate::testutil::env_lock();
     let d = TempDir::new();
     std::env::set_var("CRYOPOD_STATE", d.path());
     assert_eq!(pods_dir(), d.path().join("pods"));

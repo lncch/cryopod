@@ -5,6 +5,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nix::sys::signal::{killpg, Signal};
 use nix::unistd::Pid;
@@ -56,4 +57,13 @@ impl Drop for Group {
         let _ = killpg(Pid::from_raw(self.pid()), Signal::SIGKILL);
         let _ = self.0.wait();
     }
+}
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// Any test that reads or writes process environment variables (`set_var`, `remove_var`, or
+/// code such as `config::load` and `state::state_dir` that reads them) must hold this guard
+/// for its whole body, so tests running on parallel threads do not see each other's changes.
+pub(crate) fn env_lock() -> MutexGuard<'static, ()> {
+    ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
