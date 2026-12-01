@@ -5,7 +5,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -14,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use nix::sys::signal::{killpg, Signal};
 use nix::unistd::Pid;
+
+use crate::sys;
 
 /// How a flag takes its value, read from the help text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,9 +348,10 @@ fn run_help(bin: &Path, sub: &[&str], timeout: Duration) -> Option<Vec<u8>> {
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(writer.try_clone().ok()?)
-        .stderr(writer)
-        .process_group(0); // its own group, so a timeout can kill grandchildren holding the pipe
-    let mut child = cmd.spawn().ok()?;
+        .stderr(writer);
+    // A new session without our terminal; it leads its own group, so a timeout can kill
+    // grandchildren holding the pipe.
+    let mut child = sys::new_session(&mut cmd).spawn().ok()?;
     let group = Pid::from_raw(i32::try_from(child.id()).ok()?);
     drop(cmd); // closes our copies of the write end, so the reader sees the end
     let (tx, rx) = mpsc::channel();
@@ -574,10 +576,9 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::TempDir;
+    use crate::testutil::{write_exe, TempDir};
     use std::collections::{HashMap, HashSet};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     const CLAUDE_HELP: &str = "Usage: claude [options] [command] [prompt]
 
@@ -757,8 +758,7 @@ Options:
             "#!/bin/sh\necho x >> {}\ncat <<'EOF'\n{CODEX_HELP}EOF\n",
             count.display()
         );
-        fs::write(&bin, script).unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        write_exe(&bin, &script);
         let state = dir.path().join("state");
         let a = load(&state, &bin, &[]);
         let b = load(&state, &bin, &[]);
@@ -766,6 +766,19 @@ Options:
         assert_eq!(b, a);
         let runs = fs::read_to_string(&count).unwrap().matches('x').count();
         assert_eq!(runs, 1, "binary ran {runs} times, want 1");
+    }
+
+    /// `--help` runs in a new session, without the pod's terminal: a background process group
+    /// on the user's terminal would be stopped (SIGTTIN/SIGTTOU) by any `/dev/tty` access and
+    /// stall every pod start for the full timeout.
+    #[test]
+    fn help_runs_in_its_own_session() {
+        let dir = TempDir::new();
+        let bin = dir.path().join("sid");
+        let script = "#!/bin/sh\nexec python3 -c 'import os; print(\"leader\", os.getsid(0) == os.getpid())'\n";
+        write_exe(&bin, script);
+        let out = run_help(&bin, &[], Duration::from_secs(10)).expect("help output");
+        assert_eq!(String::from_utf8_lossy(&out).trim(), "leader True");
     }
 
     /// A `--help` that hangs while a grandchild holds its stdout: on timeout the whole process
@@ -781,8 +794,7 @@ Options:
             "#!/bin/sh\nsleep 60 &\necho $! > {}\nsleep 60\n",
             pidfile.display()
         );
-        fs::write(&bin, script).unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        write_exe(&bin, &script);
         let start = Instant::now();
         assert_eq!(run_help(&bin, &[], Duration::from_millis(500)), None);
         assert!(

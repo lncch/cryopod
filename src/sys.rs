@@ -89,6 +89,15 @@ pub(crate) fn spawn_on_pty(cmd: &mut Command, slave: &OwnedFd) -> io::Result<Chi
     cmd.spawn()
 }
 
+/// Makes `cmd` start in a new session with no controlling terminal. It is also its own process
+/// group (pgid = pid), so `killpg` reaches its children; opening `/dev/tty` fails at once
+/// instead of stopping it, as a background group on the user's terminal would be.
+pub(crate) fn new_session(cmd: &mut Command) -> &mut Command {
+    // SAFETY: the hook runs in the forked child before exec; setsid is async-signal-safe,
+    // and the hook allocates nothing and takes no locks.
+    unsafe { cmd.pre_exec(|| nix::unistd::setsid().map(drop).map_err(io::Error::from)) }
+}
+
 /// Starts a new session with fd 0 (the PTY slave, installed by std before this runs) as its
 /// controlling terminal.
 fn become_session_leader() -> io::Result<()> {
