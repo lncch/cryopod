@@ -281,8 +281,8 @@ reference, transcript activity, epoch fallback, frozen reason strings, `ago`). G
 - **Types**: `Input.last_key`/`last_output` are `Option<SystemTime>` (Go: zero time); `find_err` is
   the error text; `busy_shells`/`agent_children` are counts (Go: pid slices; only `len` was read).
   `Check` returns `Option<String>` (None = may freeze). `Force` is an enum.
-- **Idle in the future**: a last-use time after `now` counts as an idle of zero (Go: negative);
-  the two differ only when `idle_for` is zero.
+- **Idle in the future**: a last-use time after `now` refuses, as Go's negative idle did, even
+  when `idle_for` is zero; the text shows `used 0 s ago` (Go printed a negative age).
 - **Line text**: a line cut inside a UTF-8 character (256-byte cap) is read lossily; Go copied the bytes.
 - **Dead-code expectation** on both files until the pod loop and freeze (Tasks 7-9) call them.
 

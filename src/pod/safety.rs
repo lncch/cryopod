@@ -106,12 +106,13 @@ pub(crate) fn check(input: &Input) -> Option<String> {
     if info.busy_known && info.busy {
         return Some("the agent is busy".into());
     }
-    // A reference in the future counts as just used.
-    let idle = input
-        .now
-        .duration_since(idle_ref(input))
-        .unwrap_or(Duration::ZERO);
-    (idle < input.idle_for).then(|| format!("used {} ago", ago(idle)))
+    // A reference in the future refuses, even with idle_for zero (Go's negative idle did); the
+    // text shows it as 0 s.
+    match input.now.duration_since(idle_ref(input)) {
+        Ok(idle) if idle >= input.idle_for => None,
+        Ok(idle) => Some(format!("used {} ago", ago(idle))),
+        Err(_) => Some(format!("used {} ago", ago(Duration::ZERO))),
+    }
 }
 
 /// Formats a duration the way list and refusals show it.
@@ -296,6 +297,23 @@ mod tests {
             ..Input::default()
         };
         assert_eq!(check(&input).as_deref(), Some("used 5 min ago"));
+    }
+
+    /// A last use after `now` (clock skew) refuses even when `idle_for` is zero, as in Go.
+    #[test]
+    fn future_last_use_refuses_even_with_zero_idle_for() {
+        let now = SystemTime::now();
+        let input = Input {
+            info: Some(Info {
+                sid: "s".into(),
+                ..Info::default()
+            }),
+            last_key: Some(now + MIN),
+            idle_for: Duration::ZERO,
+            now,
+            ..Input::default()
+        };
+        assert_eq!(check(&input).as_deref(), Some("used 0 s ago"));
     }
 
     #[test]
