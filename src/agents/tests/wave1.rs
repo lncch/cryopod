@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 
 use super::super::grok::Grok;
 use super::super::opencode::OpenCode;
+use super::super::qwen::Qwen;
 use super::super::{Agent, FindError, Info, PodView};
 use super::{now, pod, strings, write};
 use crate::testutil::TempDir;
@@ -19,6 +20,14 @@ const MIN: Duration = Duration::from_secs(60);
 
 fn rfc3339(t: SystemTime) -> String {
     OffsetDateTime::from(t).format(&Rfc3339).unwrap()
+}
+
+/// The tests' "now" in seconds, as Python and JSON floats write it.
+fn now_secs() -> f64 {
+    now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
 }
 
 fn info(sid: &str) -> Info {
@@ -341,5 +350,142 @@ fn kilo_resume_argv() {
     assert_eq!(
         k.resume_argv("kilo", &args, &info("SID")),
         ["kilo", "myproj", "-m", "a/b", "-s", "SID"]
+    );
+}
+
+// ---- qwen ----
+
+const QWEN_HELP: &str = "Usage: qwen [options] [command]
+
+Qwen Code - Launch an interactive CLI, use -p/--prompt for non-interactive mode
+
+Commands:
+  qwen [query..]             Launch Qwen Code CLI                    [default]
+  qwen mcp                   Manage MCP servers
+
+Positionals:
+  query  Positional prompt. Defaults to one-shot; use -i/--prompt-interactive for interactive.
+
+Options:
+  -m, --model                 Model                                   [string]
+  -p, --prompt                Prompt. Appended to input on stdin.      [string]
+  -i, --prompt-interactive    Execute the provided prompt and continue in
+                              interactive mode                        [string]
+  -c, --continue              Resume the most recent session.        [boolean]
+  -r, --resume                Resume a specific session by its ID.    [string]
+      --session-id            Specify a session ID for this run.      [string]
+      --fork-session          Create a new forked session.           [boolean]
+";
+
+fn qwen() -> Qwen {
+    let mut q = Qwen::new(Path::new(""), Path::new(""));
+    q.0.set_help(QWEN_HELP, "qwen");
+    q
+}
+
+/// `/w` as Qwen names its project folder: every non-alphanumeric character becomes `-`.
+const QWEN_W: &str = "projects/-w/chats";
+
+#[test]
+fn qwen_args() {
+    let q = qwen();
+    for args in [&[][..], &["-m", "x"], &["-i", "hello"], &["-r", UUID]] {
+        assert!(q.interactive(&strings(args)), "{args:?}");
+    }
+    for args in [
+        &["-p", "hi"][..],
+        &["--prompt=hi"],
+        &["a question"],
+        &["mcp", "list"],
+    ] {
+        assert!(!q.interactive(&strings(args)), "{args:?}");
+    }
+    for (args, want) in [
+        (&["-r", UUID][..], Some(UUID)),
+        (&["--resume", UUID], Some(UUID)),
+        (&["--session-id", UUID], Some(UUID)),
+        (&["--resume", "my title"], None),
+        (&["--resume", UUID, "--fork-session"], None),
+        (&["-c"], None),
+    ] {
+        assert_eq!(q.recorded_id(&strings(args)).as_deref(), want, "{args:?}");
+    }
+    for (args, want) in [
+        (&["--resume"][..], true),
+        (&["-r", "my title"], true),
+        (&["-c"], true),
+        (&["-r", UUID], false),
+        (&["--session-id", UUID], false),
+        (&[], false),
+    ] {
+        assert_eq!(q.resumes_unnamed(&strings(args)), want, "{args:?}");
+    }
+}
+
+#[test]
+fn qwen_finds_the_session_in_its_pid_registry() {
+    let home = TempDir::new();
+    let started = super::now_ms() + 1000;
+    write(
+        home.path().join("sessions/4242.json"),
+        &json!({"schemaVersion": 1, "pid": 4242, "sessionId": "q-1", "cwd": "/w", "startedAt": started, "ipcToken": "secret"}).to_string(),
+    );
+    write(home.path().join(format!("{QWEN_W}/q-1.jsonl")), "{}\n");
+    let got = qwen().find(&pod_of(&home, 4242)).unwrap().unwrap();
+    assert_eq!(got.sid, "q-1");
+    assert!(
+        !got.empty && got.active.is_some() && !got.busy_known,
+        "{got:?}"
+    );
+    // a record that names another pid, or predates the pod (a recycled pid), is not this pod's
+    write(
+        home.path().join("sessions/5.json"),
+        &json!({"pid": 6, "sessionId": "q-x", "cwd": "/w", "startedAt": started}).to_string(),
+    );
+    write(
+        home.path().join("sessions/7.json"),
+        &json!({"pid": 7, "sessionId": "q-y", "cwd": "/w", "startedAt": super::now_ms() - 60_000})
+            .to_string(),
+    );
+    assert!(qwen().find(&pod_of(&home, 5)).unwrap().is_none());
+    assert!(qwen().find(&pod_of(&home, 7)).unwrap().is_none());
+}
+
+#[test]
+fn qwen_falls_back_to_the_runtime_sidecar() {
+    let home = TempDir::new();
+    let started = now_secs() + 1.0;
+    let side = |sid: &str, pid: i32| {
+        write(
+            home.path().join(format!("{QWEN_W}/{sid}.runtime.json")),
+            &json!({"schema_version": 1, "pid": pid, "session_id": sid, "work_dir": "/w", "started_at": started}).to_string(),
+        );
+    };
+    side("q-2", 4242);
+    side("q-other", 99);
+    let got = qwen().find(&pod_of(&home, 4242)).unwrap().unwrap();
+    assert!(got.sid == "q-2" && got.empty, "no transcript yet: {got:?}");
+    // two sidecars for this pod's process: refuse
+    side("q-3", 4242);
+    assert!(ambiguous(&qwen().find(&pod_of(&home, 4242))));
+    // nothing for this pid: nothing
+    assert!(qwen().find(&pod_of(&home, 1)).unwrap().is_none());
+}
+
+#[test]
+fn qwen_resume_argv() {
+    let q = qwen();
+    let args = strings(&["-m", "x", "-i", "hello", "--session-id", UUID, "-c"]);
+    assert_eq!(
+        q.resume_argv("qwen", &args, &info("SID")),
+        ["qwen", "-m", "x", "--resume", "SID"]
+    );
+    let empty = Info {
+        empty: true,
+        ..info("SID")
+    };
+    assert_eq!(
+        q.resume_argv("qwen", &strings(&["-r", UUID, "-m", "x"]), &empty),
+        ["qwen", "-m", "x"]
     );
 }

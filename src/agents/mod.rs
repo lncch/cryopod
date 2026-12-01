@@ -7,6 +7,7 @@ mod codex;
 mod gemini;
 mod grok;
 mod opencode;
+mod qwen;
 #[cfg(test)]
 mod tests;
 
@@ -157,8 +158,10 @@ pub(crate) trait Agent: Send + Sync {
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String>;
 }
 
-pub(crate) fn names() -> [&'static str; 6] {
-    ["claude", "codex", "gemini", "opencode", "grok", "kilo"]
+pub(crate) fn names() -> [&'static str; 7] {
+    [
+        "claude", "codex", "gemini", "opencode", "grok", "kilo", "qwen",
+    ]
 }
 
 /// `None` for an unsupported agent name.
@@ -170,6 +173,7 @@ pub(crate) fn new(name: &str, bin: &Path, state_dir: &Path) -> Option<Box<dyn Ag
         "opencode" => Box::new(opencode::OpenCode::new(bin, state_dir)),
         "grok" => Box::new(grok::Grok::new(bin, state_dir)),
         "kilo" => Box::new(opencode::OpenCode::kilo(bin, state_dir)),
+        "qwen" => Box::new(qwen::Qwen::new(bin, state_dir)),
         _ => return None,
     })
 }
