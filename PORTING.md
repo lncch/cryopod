@@ -491,3 +491,5 @@ footprint: Rust 2448 KB (60 s median) at 1,696,336 B, against Go v0.2.1 at 12080
 - **setup** refuses an rc file it cannot read (anything but "not found") and a symlink to a
   missing file, with exit 1 and nothing written (Go read errors as an empty file).
 - **Pod saves** no longer fsync (see "Pod file and socket compatibility").
+- **Footprint after these fixes** (`bench/footprint.sh target/release/cryopod`, 666 processes):
+  60 s runs 2288, 2432, 2672 KB, median **2432 KB** (gate 3072); binary 1,712,880 B.
