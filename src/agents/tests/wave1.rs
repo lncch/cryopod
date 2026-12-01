@@ -1,6 +1,7 @@
 //! The v0.4.0 adapters (hermes, kimi, grok, qwen, kilo), against sample stores in temp dirs.
 //! No test runs a real agent: help text is preset and stores are written here.
 
+use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -9,6 +10,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::super::grok::Grok;
+use super::super::hermes::Hermes;
 use super::super::kimi::Kimi;
 use super::super::opencode::OpenCode;
 use super::super::qwen::Qwen;
@@ -521,11 +523,21 @@ fn kimi() -> Kimi {
     k
 }
 
-/// A `state.json` under the folder Kimi names for `cwd` (`wd_<slug>_<hash>`; the hash is fake).
-fn kimi_session(home: &TempDir, wd: &str, sid: &str, cwd: &str, created: i64, archived: bool) {
+/// A `state.json` under the folder Kimi names for its cwd (`wd_<slug>_<hash>`; the hash is fake).
+fn kimi_state(home: &TempDir, wd: &str, state: &serde_json::Value) {
+    let sid = state["id"].as_str().unwrap();
     write(
-        home.path().join(format!("sessions/{wd}_0123456789ab/{sid}/state.json")),
-        &json!({"id": sid, "version": 2, "cwd": cwd, "title": format!("title {sid}"), "createdAt": created, "updatedAt": created + 100, "archived": archived}).to_string(),
+        home.path()
+            .join(format!("sessions/{wd}_0123456789ab/{sid}/state.json")),
+        &state.to_string(),
+    );
+}
+
+fn kimi_session(home: &TempDir, wd: &str, sid: &str, cwd: &str, created: i64) {
+    kimi_state(
+        home,
+        wd,
+        &json!({"id": sid, "version": 2, "cwd": cwd, "title": format!("title {sid}"), "createdAt": created, "updatedAt": created + 100, "archived": false}),
     );
 }
 
@@ -576,8 +588,8 @@ fn kimi_args() {
 fn kimi_lock_held_by_the_pod_is_exact_and_busy() {
     let home = TempDir::new();
     let ms = super::now_ms();
-    kimi_session(&home, "wd_w", "session_old", "/w", ms - 999_999, false);
-    kimi_session(&home, "wd_w", "session_new", "/w", ms + 500, false);
+    kimi_session(&home, "wd_w", "session_old", "/w", ms - 999_999);
+    kimi_session(&home, "wd_w", "session_new", "/w", ms + 500);
     kimi_lock(&home, "session_old", 4242, ms + 800);
     // the lock beats the folder rule: the pod resumed session_old and is working in it
     let got = kimi().find(&pod_of(&home, 4242)).unwrap().unwrap();
@@ -603,10 +615,14 @@ fn kimi_lock_held_by_the_pod_is_exact_and_busy() {
 fn kimi_picks_the_session_born_after_start() {
     let home = TempDir::new();
     let ms = super::now_ms();
-    kimi_session(&home, "wd_w", "session_old", "/w", ms - 999_999, false);
-    kimi_session(&home, "wd_w", "session_gone", "/w", ms + 300, true);
-    kimi_session(&home, "wd_x", "session_x", "/x", ms + 400, false);
-    kimi_session(&home, "wd_w", "session_new", "/w", ms + 500, false);
+    kimi_session(&home, "wd_w", "session_old", "/w", ms - 999_999);
+    kimi_state(
+        &home,
+        "wd_w",
+        &json!({"id": "session_gone", "cwd": "/w", "createdAt": ms + 300, "archived": true}),
+    );
+    kimi_session(&home, "wd_x", "session_x", "/x", ms + 400);
+    kimi_session(&home, "wd_w", "session_new", "/w", ms + 500);
     let got = kimi().find(&pod_of(&home, 4242)).unwrap().unwrap();
     assert_eq!(got.sid, "session_new");
     assert!(got.busy_known && !got.busy, "no lock held: idle {got:?}");
@@ -621,7 +637,7 @@ fn kimi_picks_the_session_born_after_start() {
     let mut p = pod_of(&home, 4242);
     p.recorded = Some("session_old".into());
     assert!(ambiguous(&kimi().find(&p)));
-    kimi_session(&home, "wd_w", "session_two", "/w", ms + 600, false);
+    kimi_session(&home, "wd_w", "session_two", "/w", ms + 600);
     assert!(ambiguous(&kimi().find(&pod_of(&home, 4242))));
 }
 
@@ -636,7 +652,6 @@ fn kimi_reads_the_folder_kimi_names_for_the_cwd() {
         "session_a",
         "/a/My -$Proj!",
         ms + 500,
-        false,
     );
     let p = PodView {
         cwd: "/a/My -$Proj!".into(),
@@ -672,5 +687,299 @@ fn kimi_resume_argv() {
     assert_eq!(
         k.resume_argv("kimi", &args, &info("SID")),
         ["kimi", "-m", "x", "-S", "SID"]
+    );
+}
+
+// ---- hermes ----
+
+fn hermes() -> Hermes {
+    // the flag table is built in: no help text to preset, and no binary runs
+    Hermes::new(Path::new(""), Path::new(""))
+}
+
+/// One `sessions` row: id, source, cwd, `started_at`, `ended_at`, `end_reason`, parent, message
+/// count, `model_config`.
+type HRow<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    f64,
+    Option<f64>,
+    Option<&'a str>,
+    Option<&'a str>,
+    i64,
+    &'a str,
+);
+
+/// `<dir>/state.db` with the columns of Hermes' `sessions` table that cryopod reads.
+fn hermes_db(dir: &Path, rows: &[HRow<'_>]) {
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join("state.db");
+    let _ = fs::remove_file(&path);
+    let con = rusqlite::Connection::open(path).unwrap();
+    con.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, cwd TEXT,
+         started_at REAL NOT NULL, ended_at REAL, end_reason TEXT, parent_session_id TEXT,
+         message_count INTEGER DEFAULT 0, model_config TEXT, title TEXT, last_activity_at REAL)",
+    )
+    .unwrap();
+    for (id, source, cwd, started, ended, reason, parent, n, cfg) in rows {
+        con.execute(
+            "INSERT INTO sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            rusqlite::params![
+                id,
+                source,
+                cwd,
+                started,
+                ended,
+                reason,
+                parent,
+                n,
+                cfg,
+                format!("title {id}"),
+                started + 5.0
+            ],
+        )
+        .unwrap();
+    }
+}
+
+/// `<dir>/runtime/active_sessions.json` with (pid, session id, lease time) entries.
+fn hermes_leases(dir: &Path, leases: &[(i32, &str, f64)]) {
+    let entries: Vec<serde_json::Value> = leases
+        .iter()
+        .map(|(pid, sid, at)| json!({"lease_id": format!("l{pid}"), "pid": pid, "session_id": sid, "surface": "cli", "started_at": at, "metadata": {"live_session_id": sid}}))
+        .collect();
+    write(
+        dir.join("runtime/active_sessions.json"),
+        &json!({"entries": entries}).to_string(),
+    );
+}
+
+#[test]
+fn hermes_args() {
+    let h = hermes();
+    for args in [
+        &[][..],
+        &["chat"],
+        &["chat", "-q", "hello"],
+        &["-m", "x", "chat"],
+        &["-p", "coder"],
+        &["chat", "-v"],
+        &["--tui", "-r", "abc"],
+    ] {
+        assert!(h.interactive(&strings(args)), "{args:?}");
+    }
+    for args in [
+        &["-z", "hi"][..],
+        &["--oneshot=hi"],
+        &["chat", "-Q", "-q", "x"],
+        &["chat", "--query-file", "f"],
+        &["chat", "-q", "x", "--oneshot"],
+        &["sessions", "list"],
+        &["-p", "coder", "gateway", "stop"],
+        &["-V"],
+        &["--help"],
+    ] {
+        assert!(!h.interactive(&strings(args)), "{args:?}");
+    }
+    for (args, want) in [
+        (
+            &["-r", "20261201_120000_ab12cd"][..],
+            Some("20261201_120000_ab12cd"),
+        ),
+        (&["--resume=abc"], Some("abc")),
+        (&["chat", "--resume", "abc"], Some("abc")),
+        (&["-r", "latest"], None),
+        (&["-r", "@work"], None),
+        (&["-c"], None),
+    ] {
+        assert_eq!(h.recorded_id(&strings(args)).as_deref(), want, "{args:?}");
+    }
+    for (args, want) in [
+        (&["-r", "latest"][..], true),
+        (&["--resume", "@work"], true),
+        (&["-c"], true),
+        (&["-c", "my chat"], true),
+        (&["chat", "--continue"], true),
+        (&["-r", "abc"], false),
+        (&[], false),
+    ] {
+        assert_eq!(h.resumes_unnamed(&strings(args)), want, "{args:?}");
+    }
+}
+
+#[test]
+fn hermes_lease_names_the_session() {
+    let home = TempDir::new();
+    let (t, old) = (now_secs(), now_secs() - 9999.0);
+    hermes_leases(
+        home.path(),
+        &[(99, "s-other", t + 1.0), (4242, "s-1", t + 1.0)],
+    );
+    hermes_db(
+        home.path(),
+        &[
+            // resumed: born long before the pod, and still beats a fresh row in the folder
+            ("s-1", "cli", "/w", old, None, None, None, 3, ""),
+            ("s-fresh", "cli", "/w", t + 2.0, None, None, None, 1, ""),
+        ],
+    );
+    let got = hermes().find(&pod_of(&home, 4242)).unwrap().unwrap();
+    assert_eq!((got.sid.as_str(), got.title.as_str()), ("s-1", "title s-1"));
+    assert!(
+        !got.empty && !got.busy_known && got.active.is_some(),
+        "{got:?}"
+    );
+    // under a wrapper, and in a named profile's home (hermes -p coder)
+    let prof = home.path().join("profiles/coder");
+    hermes_leases(home.path(), &[]);
+    hermes_leases(&prof, &[(77, "p-1", t + 1.0)]);
+    hermes_db(
+        &prof,
+        &[("p-1", "cli", "/w", t + 1.0, None, None, None, 0, "")],
+    );
+    let mut p = pod_of(&home, 1);
+    p.child_tree = vec![77];
+    let got = hermes().find(&p).unwrap().unwrap();
+    assert!(got.sid == "p-1" && got.empty, "no message yet: {got:?}");
+    // the process claiming two sessions: refuse
+    hermes_leases(
+        home.path(),
+        &[(4242, "s-1", t + 1.0), (4242, "s-fresh", t + 1.0)],
+    );
+    assert!(ambiguous(&hermes().find(&pod_of(&home, 4242))));
+}
+
+#[test]
+fn hermes_follows_compression_and_refuses_a_chat_that_moved_on() {
+    let home = TempDir::new();
+    let t = now_secs();
+    hermes_leases(home.path(), &[(4242, "s-1", t + 1.0)]);
+    let delegate = r#"{"_delegate_from": "s-1"}"#;
+    let db = |end: &str, kids: &[HRow<'_>]| {
+        let mut rows = vec![(
+            "s-1",
+            "cli",
+            "/w",
+            t + 1.0,
+            Some(t + 50.0),
+            Some(end),
+            None,
+            9,
+            "",
+        )];
+        rows.extend_from_slice(kids);
+        hermes_db(home.path(), &rows);
+    };
+    let child = ("s-2", "cli", "/w", t + 50.0, None, None, Some("s-1"), 2, "");
+    let worker = (
+        "s-d",
+        "cli",
+        "/w",
+        t + 20.0,
+        None,
+        None,
+        Some("s-1"),
+        4,
+        delegate,
+    );
+    // compression moves the chat to a child row: the live tip is the pod's session
+    db("compression", &[child, worker]);
+    assert_eq!(
+        hermes().find(&pod_of(&home, 4242)).unwrap().unwrap().sid,
+        "s-2"
+    );
+    // two continuations of one compression: refuse
+    db(
+        "compression",
+        &[
+            child,
+            ("s-3", "cli", "/w", t + 51.0, None, None, Some("s-1"), 1, ""),
+        ],
+    );
+    assert!(ambiguous(&hermes().find(&pod_of(&home, 4242))));
+    // /new, /resume or /branch ended the leased session: the lease is stale, refuse
+    for reason in ["new_session", "resumed_other", "branched"] {
+        db(reason, &[child]);
+        assert!(ambiguous(&hermes().find(&pod_of(&home, 4242))), "{reason}");
+    }
+}
+
+#[test]
+fn hermes_without_a_usable_lease_takes_the_folder_rule() {
+    let home = TempDir::new();
+    let t = now_secs();
+    let rows = [
+        ("g-1", "cli", "/w", t + 1.0, None, None, None, 2, ""),
+        ("g-old", "cli", "/w", t - 9999.0, None, None, None, 2, ""),
+        ("g-once", "oneshot", "/w", t + 2.0, None, None, None, 2, ""),
+        ("g-x", "cli", "/x", t + 2.0, None, None, None, 2, ""),
+    ];
+    hermes_db(home.path(), &rows);
+    // no lease, a lease from a recycled pid, or one naming an id with no row (the gateway gave
+    // the chat another id): the one fresh chat session in the folder
+    for leases in [
+        vec![],
+        vec![(4242, "g-old", t - 60.0)],
+        vec![(4242, "minted", t + 1.0)],
+    ] {
+        hermes_leases(home.path(), &leases);
+        assert_eq!(
+            hermes().find(&pod_of(&home, 4242)).unwrap().unwrap().sid,
+            "g-1",
+            "{leases:?}"
+        );
+    }
+    // a pod that resumed by position, or runs in a profile it has no lease in: refuse / nothing
+    let mut p = pod_of(&home, 4242);
+    p.unknown_resume = true;
+    assert!(ambiguous(&hermes().find(&p)));
+    hermes_leases(home.path(), &[]);
+    let p = PodView {
+        args: strings(&["-p", "coder"]),
+        ..pod_of(&home, 4242)
+    };
+    assert!(hermes().find(&p).unwrap().is_none());
+    write(home.path().join("active_profile"), "coder\n");
+    assert!(
+        hermes().find(&pod_of(&home, 4242)).unwrap().is_none(),
+        "sticky profile"
+    );
+    write(home.path().join("active_profile"), "default\n");
+    // two fresh chats in the folder: refuse
+    let mut two = rows.to_vec();
+    two.push(("g-2", "local", "/w", t + 3.0, None, None, None, 0, ""));
+    hermes_db(home.path(), &two);
+    assert!(ambiguous(&hermes().find(&pod_of(&home, 4242))));
+    // no store at all: nothing
+    assert!(hermes()
+        .find(&pod_of(&TempDir::new(), 4242))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn hermes_resume_argv() {
+    let h = hermes();
+    let args = strings(&[
+        "chat", "-m", "x", "-q", "hi", "--resume", "old", "-w", "--in", "d", "--yolo",
+    ]);
+    assert_eq!(
+        h.resume_argv("hermes", &args, &info("SID")),
+        ["hermes", "chat", "-m", "x", "--yolo", "--resume", "SID"]
+    );
+    let args = strings(&["-c", "my chat", "-p", "coder", "-z", "x"]);
+    assert_eq!(
+        h.resume_argv("hermes", &args, &info("SID")),
+        ["hermes", "-p", "coder", "--resume", "SID"]
+    );
+    let empty = Info {
+        empty: true,
+        ..info("SID")
+    };
+    assert_eq!(
+        h.resume_argv("hermes", &strings(&["-r", "old", "-m", "x"]), &empty),
+        ["hermes", "-m", "x"]
     );
 }

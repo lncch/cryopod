@@ -146,13 +146,9 @@ impl Agent for Kimi {
         let floor = born_after(pod.started);
         let mut locked = HashSet::new();
         let mut mine = Vec::new();
-        for path in list(&lock_dir, |n| n.ends_with(".lock")) {
-            let Some(sid) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".lock"))
-                .map(str::to_owned)
-            else {
+        let is_lock = |n: &str| Path::new(n).extension().is_some_and(|e| e == "lock");
+        for path in list(&lock_dir, is_lock) {
+            let Some(sid) = path.file_stem().and_then(|n| n.to_str()).map(str::to_owned) else {
                 continue;
             };
             let holder = fs::read(&path)
