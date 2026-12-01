@@ -19,7 +19,7 @@ use nix::unistd::Pid;
 
 use super::screen::prompt_empty;
 use super::*;
-use crate::testutil::TempDir;
+use crate::testutil::{copy_exe, write_exe, TempDir};
 
 const CLAUDE_HELP: &str = "Usage: claude [options] [command] [prompt]
 
@@ -210,8 +210,7 @@ esac
 
     fn script(&self, name: &str, body: &str) {
         let p = self.dir.path().join(name);
-        fs::write(&p, format!("#!/bin/sh\n{body}")).expect("write script");
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+        write_exe(&p, &format!("#!/bin/sh\n{body}"));
     }
 
     fn file(&self, name: &str, body: &str) {
@@ -254,7 +253,7 @@ esac
     /// A stand-in pod: a copy of this binary named `cryopod` with a stand-in claude below it.
     fn pod(&mut self) -> (i32, i32) {
         let copy = self.dir.path().join("cryopod");
-        fs::copy(exe(), &copy).expect("copy exe");
+        copy_exe(&exe(), &copy);
         let copy = copy.display().to_string();
         let link = self.link();
         let (g, pod) = detach(
@@ -690,7 +689,7 @@ fn under_pod_missing_entry_fails_closed() {
 fn plain_tabs_skip_pods() {
     let mut e = Env::new();
     let copy = e.dir.path().join("cryopod");
-    fs::copy(exe(), &copy).expect("copy exe");
+    copy_exe(&exe(), &copy);
     let (g, pid) = detach(&copy.display().to_string(), &STAND, &[]);
     e.stand_ins.push(g);
     let mut t0 = procs::snapshot().expect("snapshot");

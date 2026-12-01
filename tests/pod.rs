@@ -21,6 +21,22 @@ use nix::unistd::Pid;
 const BIN: &str = env!("CARGO_BIN_EXE_cryopod");
 const WAIT: Duration = Duration::from_secs(10);
 
+/// Creates an executable `dst` as a copy of `src`, made by a `cp` child process. On Linux,
+/// exec fails with ETXTBSY while any process holds the file open for writing, and a file
+/// written by this test process can be held by a child another test thread forks at that
+/// moment. Only the short-lived `cp` ever opens `dst` for writing here.
+fn copy_exe(src: &Path, dst: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let ok = Command::new("cp")
+        .arg(src)
+        .arg(dst)
+        .status()
+        .expect("run cp")
+        .success();
+    assert!(ok, "cp {} {} failed", src.display(), dst.display());
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
 /// Builds the Go fake agent once, as `<tmp>/fakebin/claude`, plus a `notanagent` link to it.
 fn fakebin() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -746,7 +762,7 @@ fn freeze_and_thaw_after_the_binary_is_deleted() {
     let pty = Pty::new();
     let copy = s.dir.join("cp/cryopod");
     fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    fs::copy(BIN, &copy).unwrap();
+    copy_exe(Path::new(BIN), &copy);
     let mut child = pty.spawn(s.cmd_of(&copy, &["run", "claude"]));
     pty.wait_for("READY");
     fs::remove_file(&copy).unwrap();
@@ -800,7 +816,6 @@ fn pod_socket_is_bound_before_the_pod_file_appears() {
 /// Go's deferred `focusOff` did (no agent running counts as frozen there).
 #[test]
 fn start_failure_with_wake_on_focus_turns_focus_reporting_off() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Scratch::new();
     let cfg = s.dir.join("home/.config/cryopod");
     fs::create_dir_all(&cfg).expect("create config dir");
@@ -808,8 +823,8 @@ fn start_failure_with_wake_on_focus_turns_focus_reporting_off() {
     // found on PATH, but exec fails: its interpreter does not exist
     let bin = s.dir.join("badbin");
     fs::create_dir_all(&bin).expect("create badbin");
-    fs::write(bin.join("claude"), "#!/nonexistent/interpreter\n").expect("write claude");
-    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).expect("chmod");
+    fs::write(bin.join("claude.src"), "#!/nonexistent/interpreter\n").expect("write claude");
+    copy_exe(&bin.join("claude.src"), &bin.join("claude"));
     let pty = Pty::new();
     let mut cmd = s.cmd(&["run", "claude"]);
     cmd.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));

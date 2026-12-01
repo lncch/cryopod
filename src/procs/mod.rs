@@ -177,7 +177,7 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{Group, TempDir};
+    use crate::testutil::{copy_exe, Group, TempDir};
     use std::collections::HashSet;
     use std::fs;
     use std::os::unix::fs::MetadataExt;
@@ -313,7 +313,7 @@ mod tests {
         // binary runs anywhere.
         let dir = TempDir::new();
         let bin = dir.path().join("claude");
-        fs::copy(std::env::current_exe().unwrap(), &bin).unwrap();
+        copy_exe(&std::env::current_exe().unwrap(), &bin);
         let c = Group::start(
             Command::new(&bin)
                 .args(["--exact", "procs::tests::helper_sleep", "--test-threads=1"])

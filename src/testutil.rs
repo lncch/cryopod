@@ -1,6 +1,7 @@
 //! Helpers for unit tests that need a scratch directory or a child that is always reaped.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -66,4 +67,29 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 /// for its whole body, so tests running on parallel threads do not see each other's changes.
 pub(crate) fn env_lock() -> MutexGuard<'static, ()> {
     ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Creates an executable `dst` as a copy of `src`, made by a `cp` child process.
+///
+/// On Linux, exec fails with ETXTBSY ("Text file busy") while any process holds the file open
+/// for writing. A file written by this test process can be held by a child that another test
+/// thread forks at that moment, until that child execs. Only the short-lived `cp` ever opens
+/// `dst` for writing here, so no fork of this process can hold it.
+pub(crate) fn copy_exe(src: &Path, dst: &Path) {
+    let ok = Command::new("cp")
+        .arg(src)
+        .arg(dst)
+        .status()
+        .expect("run cp")
+        .success();
+    assert!(ok, "cp {} {} failed", src.display(), dst.display());
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// Creates an executable script `dst` with `body` (see [`copy_exe`] for why it is copied).
+pub(crate) fn write_exe(dst: &Path, body: &str) {
+    let src = dst.with_extension("script-src");
+    fs::write(&src, body).expect("write script source");
+    copy_exe(&src, dst);
+    fs::remove_file(&src).expect("remove script source");
 }

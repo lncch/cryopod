@@ -1,7 +1,6 @@
 //! Ported case for case from Go's `agents_test.go`, plus the cases Rust adds.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -16,7 +15,7 @@ use super::codex::Codex;
 use super::gemini::Gemini;
 use super::opencode::OpenCode;
 use super::*;
-use crate::testutil::{env_lock, TempDir};
+use crate::testutil::{env_lock, write_exe, TempDir};
 
 const CLAUDE_HELP: &str = "Usage: claude [options] [command] [prompt]
 
@@ -724,11 +723,10 @@ fn fake_opencode(rows: &[Value]) -> (OpenCode, TempDir) {
         })
         .collect();
     let bin = dir.path().join("opencode");
-    write(
+    write_exe(
         &bin,
         &format!("#!/bin/sh\ncat <<'X'\n{}\nX\n", Value::Array(rows)),
     );
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
     let mut a = OpenCode::new(&bin, Path::new(""));
     a.0.set_help(YARGS_HELP, "opencode");
     (a, dir)
@@ -1167,8 +1165,7 @@ fn opencode_null_fields_read_as_zero_values() {
           {{\"id\": \"ses_b\", \"title\": null, \"directory\": \"{d}\", \"created\": null, \"updated\": null}}]",
         ms + 500
     );
-    write(&bin, &format!("#!/bin/sh\ncat <<'X'\n{rows}\nX\n"));
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    write_exe(&bin, &format!("#!/bin/sh\ncat <<'X'\n{rows}\nX\n"));
     let mut a = OpenCode::new(&bin, Path::new(""));
     a.0.set_help(YARGS_HELP, "opencode");
     // ses_b has created null = 0: not new; ses_a has updated null = epoch
@@ -1182,8 +1179,7 @@ fn opencode_that_closes_stdout_but_never_exits_is_killed_at_the_deadline() {
     let _env = env_lock();
     let dir = TempDir::new();
     let bin = dir.path().join("opencode");
-    write(&bin, "#!/bin/sh\nexec >&-\nsleep 60\n");
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    write_exe(&bin, "#!/bin/sh\nexec >&-\nsleep 60\n");
     let mut a = OpenCode::new(&bin, Path::new(""));
     a.0.set_help(YARGS_HELP, "opencode");
     a.1 = Duration::from_millis(300);
