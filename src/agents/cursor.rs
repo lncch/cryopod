@@ -121,8 +121,9 @@ impl Cursor {
         Cursor(b)
     }
 
+    /// The first word that is not a flag, before `--` (after it everything is a prompt).
     fn first_word(&self, args: &[String]) -> Option<String> {
-        help::positionals(args, &self.0.help(&[]).flags)
+        help::positionals(super::before_dashes(args), &self.0.help(&[]).flags)
             .into_iter()
             .next()
     }

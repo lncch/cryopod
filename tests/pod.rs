@@ -37,8 +37,8 @@ fn copy_exe(src: &Path, dst: &Path) {
     fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
-/// Builds the Go fake agent once, as `<tmp>/fakebin/claude`, plus `notanagent` and `copilot`
-/// links to it.
+/// Builds the Go fake agent once, as `<tmp>/fakebin/claude`, plus `notanagent`, `copilot` and
+/// `crush` links to it.
 fn fakebin() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -56,7 +56,7 @@ fn fakebin() -> &'static Path {
             "go build: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        for name in ["notanagent", "copilot"] {
+        for name in ["notanagent", "copilot", "crush"] {
             let link = dir.join(name);
             let _ = fs::remove_file(&link);
             symlink(dir.join("claude"), &link).expect("link the fake agent");
@@ -1020,6 +1020,46 @@ fn copilot_pod_keeps_a_named_session() {
     let mut child = pty.spawn(s.cmd(&["run", "copilot", "--session-id", SID]));
     pty.wait_for("READY");
     assert_eq!(start_argv(&s, 0), ["--session-id", SID]);
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// Review r1 #1: what a terminal sends by itself (capability replies, focus reports) is not
+/// the user's first key. Crush writes its session on the first prompt, so a session born in
+/// the project while nobody typed into the pod is another run's (a script's `crush run`),
+/// and the pod must not freeze into it.
+#[test]
+fn crush_pod_terminal_replies_are_not_a_first_key() {
+    const GHOSTTY: &[u8] = b"\x1b[I\x1bP>|ghostty 1.4.0\x1b\\\x1b[?5u\x1b[?62;22;52c\x1b[?2026;2$y\x1b_Gi=31;OK\x1b\\\x1b[6;41;17t\x1b[?1016;2$y\x1b[?62;22;52c\x1b[O";
+    let s = Scratch::new();
+    let proj = s.dir.join("proj");
+    fs::create_dir_all(proj.join(".crush")).unwrap();
+    let db = rusqlite::Connection::open(proj.join(".crush/crush.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, title TEXT NOT NULL,
+         message_count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+    )
+    .unwrap();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "crush"]);
+    cmd.current_dir(&proj);
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    pty.master.try_clone().unwrap().write_all(GHOSTTY).unwrap();
+    s.wait_log("ghostty");
+    // a script's one-shot run writes its session now
+    db.execute(
+        "INSERT INTO sessions VALUES ('11111111-1111-4111-8111-111111111111', NULL, 'script', 2,
+         strftime('%s','now'), strftime('%s','now'))",
+        [],
+    )
+    .unwrap();
+    let id = pid_of(&child).to_string();
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(
+        out.contains("session id") && !out.contains("frozen"),
+        "froze into another run's session: {out}"
+    );
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }

@@ -9,8 +9,8 @@ use std::env;
 use std::path::Path;
 
 use super::{
-    born_after, elsewhere_flags, has_flag, is_uuid, named, open_ro, pick, rows, scope, unix_ms,
-    Agent, Base, FindError, Info, Named, PodView, Row,
+    after_first_key, born_after, elsewhere_flags, has_flag, is_uuid, named, open_ro, pick, rows,
+    scope, unix_ms, Agent, Base, FindError, Info, Named, PodView, Row,
 };
 use crate::help::{self, Positionals};
 
@@ -102,13 +102,15 @@ impl Agent for Crush {
             .cloned();
         let born = |r: &Row| r.secs("created_at");
         // crush writes a row on the first prompt: one from before any key is another run's
-        let typed = pod.typed_since();
-        let fresh = top
-            .into_iter()
-            .filter(|r| {
-                r.num("created_at") >= floor && born(r).zip(typed).is_some_and(|(b, k)| b >= k)
-            })
-            .collect();
+        let fresh = after_first_key(
+            &top,
+            pod,
+            pod.typed_since(),
+            |r| r.str("id"),
+            born,
+            |r| r.secs("updated_at"),
+            "crush",
+        )?;
         let Some(s) = pick(fresh, rec, pod, |r| r.str("id"), born, "crush")? else {
             return Ok(None);
         };

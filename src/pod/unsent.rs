@@ -44,6 +44,8 @@ pub(crate) struct Unsent {
     params: Vec<u8>,
     /// Mouse bytes left.
     skip: usize,
+    /// Keys typed since the last `take_typed`.
+    typed: usize,
 }
 
 impl Unsent {
@@ -59,6 +61,7 @@ impl Unsent {
             state: State::Ground,
             params: Vec::new(),
             skip: 0,
+            typed: 0,
         }
     }
 
@@ -100,12 +103,19 @@ impl Unsent {
         std::mem::take(&mut self.maybe_schedule)
     }
 
+    /// Whether a person typed since the last call: a key or a submitted line, not a terminal
+    /// reply, focus report or mouse report. Reset does not clear it.
+    pub(crate) fn take_typed(&mut self) -> bool {
+        std::mem::take(&mut self.typed) > 0
+    }
+
     fn unknown(&mut self) {
         self.dirty = true;
         self.line_dirty = true;
     }
 
     fn enter(&mut self) {
+        self.typed = self.typed.saturating_add(1);
         // `\` then Enter adds a line in the prompt (Claude Code); it sends nothing.
         if self.line.last() == Some(&b'\\') {
             self.line.pop();
@@ -224,6 +234,10 @@ impl Unsent {
     }
 
     fn ground(&mut self, c: u8) {
+        // outside an escape sequence every byte is a key (replies all start with ESC)
+        if c != 0x1b {
+            self.typed = self.typed.saturating_add(1);
+        }
         match c {
             0x1b => self.state = State::Esc,
             b'\r' => self.enter(),
@@ -379,6 +393,28 @@ mod tests {
             u.feed(&[*b]);
         }
         u
+    }
+
+    /// Only keys a person types count as typing: terminal replies, focus reports and mouse
+    /// reports do not (the pod's first key, which adapters date new sessions by, comes from it).
+    #[test]
+    fn typing_is_keys_not_replies_focus_or_mouse() {
+        let mut u = Unsent::new();
+        for (input, typed) in [
+            (GHOSTTY, false),
+            (b"\x1b[I\x1b[O".as_slice(), false),
+            (b"\x1b[<0;10;5M\x1b[<0;10;5m".as_slice(), false),
+            (b"h".as_slice(), true),
+            (b"".as_slice(), false),
+            (b"\r".as_slice(), true),
+            (b"\x1b[13u".as_slice(), true),
+            (b"\x1bx".as_slice(), true),
+        ] {
+            u.feed(input);
+            assert_eq!(u.take_typed(), typed, "{input:?}");
+        }
+        let mut split = split_feed(GHOSTTY);
+        assert!(!split.take_typed(), "split replies");
     }
 
     #[test]

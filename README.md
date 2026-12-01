@@ -152,7 +152,9 @@ or if the pod resumed a session by position (`codex resume --last`, `gemini --re
 `opencode -c`): start it with the session id instead. Crush and auggie keep sessions per
 project, so there "folder" means the project, and a pod anywhere in it counts. Crush, auggie
 and openhands write a session only after the first prompt, so a session born before you first
-typed into the pod is another run's (a script's `crush run`) and is never taken.
+typed into the pod is another run's (a script's `crush run`) and is never taken; one used
+after that refuses, and so does any new one in an adopted pane. Terminal replies and focus
+reports do not count as typing.
 
 Crush, cursor-agent, goose, droid, auggie and openhands can switch chats inside one run
 (`/new`, `/resume`, `/fork`). cryopod refuses when it sees that: a second new session, an older

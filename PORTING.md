@@ -691,3 +691,51 @@ against a stub adapter first.
   twice); this predates wave 2.
 - Changed expectations: `interactive_and_recorded` counts 16 adapters (was 9); the
   `setup_unknown` golden gains the seven alias lines; `PodView` gains `typed`.
+
+### v0.5.0 review round 1 (outside review, Gemini, 2026-12-02)
+
+Eight findings. Each fixed one has a test that failed before its fix.
+
+1. **Terminal replies set the first key** (fixed). `Unsent::take_typed` is true only for a key
+   (any byte outside an escape sequence) or a submitted line; capability replies, focus and
+   mouse reports are not. `Loop::send` sets `first_key` from it. Tests:
+   `pod::unsent::tests::typing_is_keys_not_replies_focus_or_mouse`, pod test
+   `crush_pod_terminal_replies_are_not_a_first_key` (Ghostty replies plus focus in/out, then a
+   script's session: no freeze).
+2. **Rival slack** (fixed). `pick` lets a rival own a session born at
+   `born_after(rival.started)` or later, the slack the rival itself accepts (whole-second
+   `created_at`). Test `r1_02_a_rival_owns_a_session_from_its_start_second`; all wave-1 tests
+   still pass.
+3. **Typed filter gaps** (fixed). New `after_first_key` (crush, auggie, openhands): with no
+   first key known (an adopted pane, or nothing typed yet) any session born since the start
+   other than the recorded one refuses, never falling back to the recorded id; a session born
+   between the start and the first key and written after the key (a switch) refuses. Tests
+   `r1_03_{crush,auggie,openhands}_unknown_typing_or_a_switch_refuses`.
+4. **cursor-agent `--data-dir`**: NOT A BUG. The root option is "Set the Cursor data directory
+   used for project metadata" and sets `CURSOR_DATA_DIR`, which only `<dir>/projects` reads
+   (`index.js`, `function c(){...CURSOR_DATA_DIR...}` and `function u(){return join(c(),"projects")}`);
+   chats stay under the config dir (`function a()`: `CURSOR_CONFIG_DIR`, `XDG_CONFIG_HOME/cursor`,
+   `~/.cursor`, joined with `chats` in `src/state/index.ts`). A thaw with `--data-dir` finds the
+   chat where cryopod read it. Nothing changed.
+5. **Subcommand words after `--`** (fixed). droid's `resume` and cursor-agent's `ls`/`resume`
+   count only before `--`. Tests `r1_05_06_droid_prompt_words`, `r1_05_06_cursor_prompt_words`.
+6. **`- ` prompts read as flag clusters** (fixed). `in_cluster` needs a letter right after the
+   dash and no white space. It does not use help.rs's stricter `^-[A-Za-z][A-Za-z0-9]*$`: that
+   would stop `-rmy-chat` (an attached value with a dash) from counting as `-r`, a resume
+   cryopod would then miss. Tests `r1_06_copilot_dash_prompt_gets_the_preset` (`-i "- run the
+   tests"`), `r1_06_goose_dash_text_is_a_value` (`--system "- note"`), and the auggie, droid and
+   cursor-agent prompt cases.
+7. **Three tests passing without their guard** (fixed). The droid and auggie child-session
+   cases now have an old parent, so the child is the only new session; the droid
+   older-session case keeps the birth time old (a thread-local birth-time seam replaces
+   "mtime is birth" in the tests). Each was checked by removing its guard: the test then failed
+   at that assertion (wave2.rs lines 1566, 1581, 1909); the guards were restored.
+8. **auggie `--fork` with `--session`** (fixed). Auggie exits when `--fork` meets `--session`,
+   `-c`, `-r` or `--no-session` (`bYa`, `auggie-v2.mjs:13792`); `--fork` alone makes a new
+   session. So `--fork` gives no recorded id and is not an unnamed resume. Test
+   `r1_06_08_auggie_dash_prompt_and_fork`.
+
+Changed expectations: `crush_needs_a_key_typed_before_the_session`,
+`auggie_needs_a_key_typed_before_the_session` and
+`openhands_needs_a_key_typed_before_the_conversation` now expect a refusal (`Ambiguous`)
+instead of "nothing found" when nothing was typed; both refuse to freeze.

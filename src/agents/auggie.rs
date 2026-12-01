@@ -17,8 +17,8 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::{
-    born_after, elsewhere_flags, has_flag, is_uuid, list, named, pick, scope, Agent, Base,
-    FindError, Info, Named, PodView,
+    after_first_key, born_after, elsewhere_flags, has_flag, is_uuid, list, named, pick, scope,
+    Agent, Base, FindError, Info, Named, PodView,
 };
 use crate::help::{self, Positionals};
 
@@ -218,6 +218,10 @@ impl Agent for Auggie {
     /// `--session` names a session exactly only by its full id: a prefix takes the newest
     /// match, a path names a file.
     fn recorded_id(&self, args: &[String]) -> Option<String> {
+        // `--fork` makes a new session (with `--session` auggie stops): the folder rule finds it
+        if has_flag(args, &["--fork"]) {
+            return None;
+        }
         match named(args, &SESSION) {
             Named::Id(v) if is_uuid(v) && !has_flag(args, &UNNAMED) => Some(v.to_owned()),
             _ => None,
@@ -226,7 +230,7 @@ impl Agent for Auggie {
 
     fn resumes_unnamed(&self, args: &[String]) -> bool {
         let resumes = has_flag(args, &UNNAMED) || named(args, &SESSION) != Named::Absent;
-        resumes && self.recorded_id(args).is_none()
+        resumes && !has_flag(args, &["--fork"]) && self.recorded_id(args).is_none()
     }
 
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {
@@ -303,11 +307,15 @@ impl Agent for Auggie {
         let typed = prompt
             .then(|| born_after(pod.started))
             .or_else(|| pod.typed_since());
-        let fresh = all
-            .iter()
-            .filter(|x| is_new(x) && x.born.zip(typed).is_some_and(|(b, k)| b >= k))
-            .cloned()
-            .collect();
+        let fresh = after_first_key(
+            &all,
+            pod,
+            typed,
+            |x| &x.id,
+            |x| x.born,
+            |x| x.written,
+            "auggie",
+        )?;
         let Some(x) = pick(fresh, rec, pod, |x| &x.id, |x| x.born, "auggie")? else {
             return Ok(None);
         };

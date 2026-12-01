@@ -257,6 +257,22 @@ fn goose_args() {
     }
 }
 
+/// Review r1 #6 for goose: a `--system` text starting with `- ` holds no flags.
+#[test]
+fn r1_06_goose_dash_text_is_a_value() {
+    let g = goose();
+    let args = strings(&[
+        "session",
+        "-r",
+        "--session-id",
+        "20261201_1",
+        "--system",
+        "- note: be brief",
+    ]);
+    assert_eq!(g.recorded_id(&args).as_deref(), Some("20261201_1"));
+    assert!(!g.resumes_unnamed(&args));
+}
+
 #[test]
 fn goose_finds_the_session_born_in_this_folder() {
     let home = TempDir::new();
@@ -341,6 +357,28 @@ fn goose_refuses_to_guess() {
     // a store that is not a database refuses
     write(home.path().join("sessions/sessions.db"), "not sqlite");
     assert!(g.find(&pod(Some(home.path()))).is_err());
+}
+
+/// Review r1 #2: a rival pod owns a session born in its own start second. Goose writes
+/// `created_at` in whole seconds, so a session born 0.3 s after the rival started reads as
+/// born before it; the rival's own slack must apply.
+#[test]
+fn r1_02_a_rival_owns_a_session_from_its_start_second() {
+    let home = TempDir::new();
+    let secs = now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let base = std::time::UNIX_EPOCH + Duration::from_secs(secs);
+    goose_db(home.path(), &[("20261201_3", "/w", base, "user", None, 1)]);
+    let mut p = pod(Some(home.path()));
+    p.started = base - Duration::from_secs(10);
+    p.rivals = vec![Rival {
+        id: 9,
+        started: base + Duration::from_millis(500),
+        sid: String::new(),
+    }];
+    assert!(ambiguous(&goose().find(&p)), "took the rival's session");
 }
 
 #[test]
@@ -621,7 +659,7 @@ fn crush_needs_a_key_typed_before_the_session() {
     let proj = crush_db(&root, &[(U2, None, 3, 3, 1)]);
     let mut p = crush_pod(&proj);
     p.typed = None;
-    assert!(crush().find(&p).unwrap().is_none(), "nothing typed yet");
+    assert!(ambiguous(&crush().find(&p)), "nothing typed yet");
     p.typed = Some(now() + MIN);
     assert!(
         crush().find(&p).unwrap().is_none(),
@@ -635,6 +673,35 @@ fn crush_needs_a_key_typed_before_the_session() {
     p.typed = None;
     p.recorded = Some(U1.into());
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U1);
+}
+
+/// Review r1 #3: with no first key known (an adopted pane), a new session is not dropped:
+/// it may be the one the pane switched to, so the recorded one is not taken either.
+#[test]
+fn r1_03_crush_unknown_typing_or_a_switch_refuses() {
+    let root = TempDir::new();
+    let proj = crush_db(&root, &[(U1, None, -600, -500, 4), (U2, None, 3, 3, 1)]);
+    let mut p = crush_pod(&proj);
+    p.typed = None;
+    p.recorded = Some(U1.into());
+    assert!(
+        ambiguous(&crush().find(&p)),
+        "fell back to the recorded session"
+    );
+    p.recorded = None;
+    assert!(ambiguous(&crush().find(&p)), "no key known: refuse");
+    // born after the start but before the first key, then written after it: a switch to it
+    let proj = crush_db(&root, &[(U1, None, -60, -10, 2), (U2, None, -5, -5, 1)]);
+    let mut p = crush_pod(&proj);
+    p.started = now() - Duration::from_secs(100);
+    p.typed = Some(now() - Duration::from_secs(40));
+    assert!(ambiguous(&crush().find(&p)), "missed the switch");
+    // the same session left alone since the key is another run's: the pod's is taken
+    let proj = crush_db(&root, &[(U1, None, -60, -50, 2), (U2, None, -5, -5, 1)]);
+    let mut p = crush_pod(&proj);
+    p.started = now() - Duration::from_secs(100);
+    p.typed = Some(now() - Duration::from_secs(40));
+    assert_eq!(crush().find(&p).unwrap().unwrap().sid, U2);
 }
 
 #[test]
@@ -782,6 +849,25 @@ fn cursor_args() {
     ] {
         assert_eq!(c.resumes_unnamed(&strings(args)), want, "{args:?}");
     }
+}
+
+/// Review r1 #5 and #6 for cursor-agent: `ls`/`resume` after `--` and `- ` prompts are text.
+#[test]
+fn r1_05_06_cursor_prompt_words() {
+    let c = cursor();
+    for args in [
+        &["--", "ls"][..],
+        &["--", "resume"],
+        &["- write tests"],
+        &["-f", "- write tests"],
+    ] {
+        assert!(!c.resumes_unnamed(&strings(args)), "{args:?}");
+    }
+    assert_eq!(
+        c.recorded_id(&strings(&["--resume", U1, "- go on"]))
+            .as_deref(),
+        Some(U1)
+    );
 }
 
 #[test]
@@ -1190,7 +1276,7 @@ fn openhands_needs_a_key_typed_before_the_conversation() {
     oh_conv(home.path(), H2, "/w", "idle", Some(late), late);
     let mut p = pod(Some(home.path()));
     p.typed = None;
-    assert!(openhands().find(&p).unwrap().is_none(), "nothing typed yet");
+    assert!(ambiguous(&openhands().find(&p)), "nothing typed yet");
     p.typed = Some(now() + MIN);
     assert!(
         openhands().find(&p).unwrap().is_none(),
@@ -1200,6 +1286,33 @@ fn openhands_needs_a_key_typed_before_the_conversation() {
         p.args = strings(args);
         assert_eq!(openhands().find(&p).unwrap().unwrap().sid, H2, "{args:?}");
     }
+}
+
+/// Review r1 #3 for openhands: unknown typing with a new conversation refuses; one born before
+/// the first key and written after it (a switch) refuses.
+#[test]
+fn r1_03_openhands_unknown_typing_or_a_switch_refuses() {
+    let home = TempDir::new();
+    let h = home.path();
+    let ago = |s| now() - Duration::from_secs(s);
+    let late = now() + Duration::from_secs(3);
+    oh_conv(h, H1, "/w", "idle", Some(ago(600)), ago(600));
+    oh_conv(h, H2, "/w", "idle", Some(late), late);
+    let mut p = pod(Some(h));
+    p.typed = None;
+    p.recorded = Some(H1.into());
+    assert!(
+        ambiguous(&openhands().find(&p)),
+        "fell back to the recorded conversation"
+    );
+    let home = TempDir::new();
+    let h = home.path();
+    oh_conv(h, H1, "/w", "idle", Some(ago(60)), ago(10));
+    oh_conv(h, H2, "/w", "idle", Some(ago(5)), ago(5));
+    let mut p = pod(Some(h));
+    p.started = ago(100);
+    p.typed = Some(ago(40));
+    assert!(ambiguous(&openhands().find(&p)), "missed the switch");
 }
 
 #[test]
@@ -1274,10 +1387,17 @@ fn openhands_resume_argv() {
 
 // ---- droid ----
 
-/// A droid adapter that reads a file's mtime as its birth time, so tests can date files.
+thread_local! {
+    /// Each droid session file's birth time as `droid_session` set it: a file's real birth
+    /// time cannot be set, and its mtime is the write time the adapter also reads.
+    static DROID_BORN: std::cell::RefCell<std::collections::HashMap<PathBuf, SystemTime>> =
+        std::cell::RefCell::default();
+}
+
+/// A droid adapter that reads the birth times `droid_session` recorded.
 fn droid() -> Droid {
     let mut d = Droid::new(Path::new(""), Path::new(""));
-    d.born = |p| fs::metadata(p).and_then(|m| m.modified()).ok();
+    d.born = |p| DROID_BORN.with(|b| b.borrow().get(p).copied());
     d
 }
 
@@ -1299,6 +1419,7 @@ fn droid_session(home: &Path, id: &str, born: SystemTime, lines: usize, extra: &
     let path = home.join("sessions/-w").join(format!("{id}.jsonl"));
     write(&path, &body);
     set_mtime(&path, born);
+    DROID_BORN.with(|b| b.borrow_mut().insert(path, born));
 }
 
 #[test]
@@ -1373,6 +1494,22 @@ fn droid_args() {
     }
 }
 
+/// Review r1 #5: words after `--` are a prompt, never the `resume` subcommand.
+/// Review r1 #6: a prompt starting with `- ` is not a cluster of short flags.
+#[test]
+fn r1_05_06_droid_prompt_words() {
+    let d = droid();
+    assert_eq!(d.recorded_id(&strings(&["--", "resume", U1])), None);
+    assert!(!d.resumes_unnamed(&strings(&["--", "resume", U1])));
+    assert!(!d.resumes_unnamed(&strings(&["--", "resume"])));
+    assert!(!d.resumes_unnamed(&strings(&["- review app.tsx"])));
+    assert_eq!(
+        d.recorded_id(&strings(&["-r", U1, "- run the tests"]))
+            .as_deref(),
+        Some(U1)
+    );
+}
+
 #[test]
 fn droid_finds_the_session_born_in_this_folder() {
     let home = TempDir::new();
@@ -1422,11 +1559,13 @@ fn droid_refuses_to_guess() {
     let h = home.path();
     let (old, late) = (now() - MIN, now() + Duration::from_secs(3));
     assert!(d.find(&pod(Some(h))).unwrap().is_none());
-    // a /fork, /compress or /handoff in the TUI moved the chat to a child session: refuse
-    droid_session(h, U2, late, 2, &json!({}));
-    droid_session(h, U3, late, 1, &json!({"parent": U2}));
+    // a /fork, /compress or /handoff in the TUI moved the chat to a child session: refuse. Its
+    // parent is old, so the child is the only new session and only the child guard can refuse.
+    droid_session(h, U1, old, 2, &json!({}));
+    droid_session(h, U3, late, 1, &json!({"parent": U1}));
     assert!(ambiguous(&d.find(&pod(Some(h)))));
     // two new sessions (a /new, or another droid here): refuse
+    droid_session(h, U2, late, 2, &json!({}));
     droid_session(h, U3, late, 1, &json!({}));
     assert!(ambiguous(&d.find(&pod(Some(h)))));
     // an unreadable new session file: refuse
@@ -1435,6 +1574,7 @@ fn droid_refuses_to_guess() {
     // an older session written to since the pod started (/sessions in the TUI): refuse
     let home = TempDir::new();
     let h = home.path();
+    // (born stays old: only the write time moves)
     droid_session(h, U1, old, 4, &json!({}));
     set_mtime(&h.join("sessions/-w").join(format!("{U1}.jsonl")), late);
     droid_session(h, U2, late, 1, &json!({}));
@@ -1661,6 +1801,26 @@ fn auggie_args() {
     }
 }
 
+/// Review r1 #6 for auggie: a `- ` prompt holds no flags. Review r1 #8: `--fork` makes a new
+/// session, and with `--session` auggie stops (`bYa`): no recorded id, not an unnamed resume.
+#[test]
+fn r1_06_08_auggie_dash_prompt_and_fork() {
+    let a = auggie();
+    assert!(!a.resumes_unnamed(&strings(&["- check this"])));
+    assert_eq!(
+        a.recorded_id(&strings(&["--session", U1, "- check this"]))
+            .as_deref(),
+        Some(U1)
+    );
+    for args in [
+        &["--session", U1, "--fork", U2][..],
+        &["--fork", U2, "--session", U1],
+    ] {
+        assert_eq!(a.recorded_id(&strings(args)), None, "{args:?}");
+        assert!(!a.resumes_unnamed(&strings(args)), "{args:?}");
+    }
+}
+
 #[test]
 fn auggie_finds_the_session_of_this_project() {
     let home = TempDir::new();
@@ -1728,18 +1888,25 @@ fn auggie_refuses_to_guess() {
     let body = fs::read_to_string(&path).unwrap();
     write(&path, &format!("{body}{{\"type\":\"queue_state\"}}\n"));
     assert!(a.find(&pod(Some(h))).unwrap().is_none());
-    // a new child session (a /fork) moved the chat: refuse
-    auggie_session(h, "/w", U2, late, late, 2, &json!({}));
+    // a new child session (a /fork) moved the chat: refuse. Its parent is old, so the child is
+    // the only new session and only the child guard can refuse.
+    let forked = TempDir::new();
+    let parent = forked
+        .path()
+        .join("sessions-v2")
+        .join(auggie_folder("/w"))
+        .join(format!("{U1}.jsonl"));
+    auggie_session(forked.path(), "/w", U1, old, old, 4, &json!({}));
     auggie_session(
-        h,
+        forked.path(),
         "/w",
         U3,
         late,
         late,
         1,
-        &json!({"parentSession": path.to_string_lossy()}),
+        &json!({"parentSession": parent.to_string_lossy()}),
     );
-    assert!(ambiguous(&a.find(&pod(Some(h)))));
+    assert!(ambiguous(&a.find(&pod(Some(forked.path())))));
     // two new sessions: refuse
     auggie_session(h, "/w", U3, late, late, 1, &json!({}));
     assert!(ambiguous(&a.find(&pod(Some(h)))));
@@ -1814,7 +1981,7 @@ fn auggie_needs_a_key_typed_before_the_session() {
     auggie_session(home.path(), "/w", U2, late, late, 2, &json!({}));
     let mut p = pod(Some(home.path()));
     p.typed = None;
-    assert!(auggie().find(&p).unwrap().is_none(), "nothing typed yet");
+    assert!(ambiguous(&auggie().find(&p)), "nothing typed yet");
     p.typed = Some(now() + MIN);
     assert!(
         auggie().find(&p).unwrap().is_none(),
@@ -1823,6 +1990,41 @@ fn auggie_needs_a_key_typed_before_the_session() {
     // `auggie "fix it"` sends its prompt with no key typed
     p.args = strings(&["fix it"]);
     assert_eq!(auggie().find(&p).unwrap().unwrap().sid, U2);
+}
+
+/// Review r1 #3 for auggie: unknown typing with a new session refuses; a session born before
+/// the first key and written after it (a switch) refuses.
+#[test]
+fn r1_03_auggie_unknown_typing_or_a_switch_refuses() {
+    let home = TempDir::new();
+    let h = home.path();
+    let late = now() + Duration::from_secs(3);
+    auggie_session(
+        h,
+        "/w",
+        U1,
+        now() - MIN * 10,
+        now() - MIN * 10,
+        4,
+        &json!({}),
+    );
+    auggie_session(h, "/w", U2, late, late, 2, &json!({}));
+    let mut p = pod(Some(h));
+    p.typed = None;
+    p.recorded = Some(U1.into());
+    assert!(
+        ambiguous(&auggie().find(&p)),
+        "fell back to the recorded session"
+    );
+    let home = TempDir::new();
+    let h = home.path();
+    let ago = |s| now() - Duration::from_secs(s);
+    auggie_session(h, "/w", U1, ago(60), ago(10), 2, &json!({}));
+    auggie_session(h, "/w", U2, ago(5), ago(5), 1, &json!({}));
+    let mut p = pod(Some(h));
+    p.started = ago(100);
+    p.typed = Some(ago(40));
+    assert!(ambiguous(&auggie().find(&p)), "missed the switch");
 }
 
 #[test]
@@ -2023,6 +2225,21 @@ fn copilot_presets_the_session_id_only_for_a_new_session() {
     ] {
         assert_eq!(c.preset_session(&strings(args)), None, "{args:?}");
     }
+}
+
+/// Review r1 #6 for copilot: `-i "- run the tests"` is a prompt, so the first start still
+/// names its session.
+#[test]
+fn r1_06_copilot_dash_prompt_gets_the_preset() {
+    let c = copilot();
+    let args = strings(&["-i", "- run the tests"]);
+    assert!(!c.resumes_unnamed(&args));
+    let got = c.preset_session(&args).unwrap();
+    assert_eq!(
+        &got[..3],
+        ["-i", "- run the tests", "--session-id"],
+        "{got:?}"
+    );
 }
 
 #[test]

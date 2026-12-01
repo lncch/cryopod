@@ -15,7 +15,8 @@ use std::time::SystemTime;
 use serde_json::Value;
 
 use super::{
-    born_after, has_flag, list, named, pick, Agent, Base, FindError, Info, Named, PodView,
+    after_first_key, born_after, has_flag, list, named, pick, Agent, Base, FindError, Info, Named,
+    PodView,
 };
 use crate::help::{self, Positionals};
 
@@ -132,6 +133,61 @@ struct Conv {
     updated: Option<SystemTime>,
 }
 
+/// The conversations in this folder; a new one that cannot be placed refuses.
+fn read_convs(home: &Path, pod: &PodView, floor: SystemTime) -> Result<Vec<Conv>, FindError> {
+    let recent = |t: Option<SystemTime>| t.is_none_or(|t| t >= floor);
+    let mut convs = Vec::new();
+    for dir in list(home, |n| hex_id(n).is_some_and(|h| h == n)) {
+        let id = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let state_file = dir.join("base_state.json");
+        let Some(state) = fs::read(&state_file)
+            .ok()
+            .and_then(|d| serde_json::from_slice::<Value>(&d).ok())
+        else {
+            // a new folder with no state yet (`/new`) may be this pod's open conversation
+            if recent(mtime(&dir)) {
+                return Err(FindError::Ambiguous(format!(
+                    "openhands conversation {id} has no readable state yet; cryopod will not guess"
+                )));
+            }
+            continue;
+        };
+        let cwd = state
+            .pointer("/workspace/working_dir")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if cwd != pod.cwd {
+            continue;
+        }
+        let born = list(&dir.join("events"), |n| {
+            n.starts_with("event-") && Path::new(n).extension().is_some_and(|e| e == "json")
+        })
+        .first()
+        .and_then(|p| mtime(p));
+        let updated = mtime(&state_file);
+        if born.is_none() && recent(updated) {
+            return Err(FindError::Ambiguous(format!(
+                "openhands conversation {id} is being written; cryopod will not guess"
+            )));
+        }
+        convs.push(Conv {
+            id,
+            status: state
+                .get("execution_status")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            born,
+            updated,
+        });
+    }
+    Ok(convs)
+}
+
 impl Agent for OpenHands {
     fn base(&self) -> &Base {
         &self.0
@@ -174,55 +230,7 @@ impl Agent for OpenHands {
         };
         let floor = born_after(pod.started);
         let recent = |t: Option<SystemTime>| t.is_none_or(|t| t >= floor);
-        let mut convs = Vec::new();
-        for dir in list(&home, |n| hex_id(n).is_some_and(|h| h == n)) {
-            let id = dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_owned();
-            let state_file = dir.join("base_state.json");
-            let Some(state) = fs::read(&state_file)
-                .ok()
-                .and_then(|d| serde_json::from_slice::<Value>(&d).ok())
-            else {
-                // a new folder with no state yet (`/new`) may be this pod's open conversation
-                if recent(mtime(&dir)) {
-                    return Err(FindError::Ambiguous(format!(
-                        "openhands conversation {id} has no readable state yet; cryopod will not guess"
-                    )));
-                }
-                continue;
-            };
-            let cwd = state
-                .pointer("/workspace/working_dir")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if cwd != pod.cwd {
-                continue;
-            }
-            let born = list(&dir.join("events"), |n| {
-                n.starts_with("event-") && Path::new(n).extension().is_some_and(|e| e == "json")
-            })
-            .first()
-            .and_then(|p| mtime(p));
-            let updated = mtime(&state_file);
-            if born.is_none() && recent(updated) {
-                return Err(FindError::Ambiguous(format!(
-                    "openhands conversation {id} is being written; cryopod will not guess"
-                )));
-            }
-            convs.push(Conv {
-                id,
-                status: state
-                    .get("execution_status")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                born,
-                updated,
-            });
-        }
+        let convs = read_convs(&home, pod, floor)?;
         let recorded = pod.recorded_id();
         let is_new = |c: &Conv| c.born.is_some_and(|t| t >= floor);
         if let Some(old) = convs
@@ -242,11 +250,15 @@ impl Agent for OpenHands {
         let typed = has_flag(&pod.args, &["-t", "--task", "-f", "--file"])
             .then(|| born_after(pod.started))
             .or_else(|| pod.typed_since());
-        let fresh = convs
-            .iter()
-            .filter(|c| is_new(c) && c.born.zip(typed).is_some_and(|(b, k)| b >= k))
-            .cloned()
-            .collect();
+        let fresh = after_first_key(
+            &convs,
+            pod,
+            typed,
+            |c| &c.id,
+            |c| c.born,
+            |c| c.updated,
+            "openhands",
+        )?;
         let Some(c) = pick(fresh, rec, pod, |c| &c.id, |c| c.born, "openhands")? else {
             return Ok(None);
         };

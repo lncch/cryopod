@@ -83,8 +83,9 @@ impl Droid {
         }
     }
 
+    /// The words that are not flags, before `--` (after it everything is a prompt).
     fn words(&self, args: &[String]) -> Vec<String> {
-        help::positionals(args, &self.base.help(&[]).flags)
+        help::positionals(super::before_dashes(args), &self.base.help(&[]).flags)
     }
 
     /// The session `args` resume and whether they resume one at all: `--resume [id]` or

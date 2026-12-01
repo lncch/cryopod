@@ -128,7 +128,7 @@ pub(super) struct Loop {
     generation: u64,
     unsent: Unsent,
     last_key: Option<SystemTime>,
-    /// The first key sent to this agent run (reset on every start).
+    /// The first key the user typed into this agent run (reset on every start).
     first_key: Option<SystemTime>,
     schedule_pending: bool,
     /// After a thaw, keys wait in `queue` until the agent is ready.
@@ -397,7 +397,6 @@ impl Loop {
 
     fn send(&mut self, b: Vec<u8>) {
         self.last_key = Some(SystemTime::now());
-        self.first_key.get_or_insert(SystemTime::now());
         // A freeze's SIGTERM is out and the agent may exit any moment: keys sent to it now
         // would be lost. Hold them; the exit thaws with them, or they go out once the wait
         // expires with the agent still running (freeze_pending flushes them, in order).
@@ -406,6 +405,10 @@ impl Loop {
             return;
         }
         self.unsent.feed(&b);
+        // terminal replies and focus or mouse reports are not the user's first key
+        if self.unsent.take_typed() {
+            self.first_key.get_or_insert(SystemTime::now());
+        }
         for line in self.unsent.take_sent() {
             let s = line.trim();
             if s.starts_with("/loop") || s.starts_with("/schedule") {
