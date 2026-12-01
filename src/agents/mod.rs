@@ -293,7 +293,7 @@ fn from_unix_ms_f64(ms: f64) -> Option<SystemTime> {
 }
 
 /// Go's `filepath.Clean` for the paths opencode reports: lexical, no symlinks.
-fn clean_path(p: &Path) -> PathBuf {
+pub(crate) fn clean_path(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {

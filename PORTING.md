@@ -357,8 +357,7 @@ reference, transcript activity, epoch fallback, frozen reason strings, `ago`). G
   for non-negative values; anything else falls back to the default, as in Go.
 - **`list --json`** inherits Task 4's difference: Go escaped `<`, `>`, `&` in strings.
 - **Dead-code expectations** were removed from `config`, `state`, `agents`, `procs`, `safety`
-  and `unsent`. What still waits for adopt (Task 8): `procs::{snapshot, argv, exec_path, start_time}`,
-  `procs/argv.rs` readers, `sys::procargs2`; Go's unused state API: `state::{pods_dir, load}`.
+  and `unsent`. Go's unused state API still waits: `state::{pods_dir, load}`. (The adopt ones were removed in Task 8.)
 
 ### Preserved quirks
 
@@ -374,3 +373,59 @@ reference, transcript activity, epoch fallback, frozen reason strings, `ago`). G
 ### Verification
 
 See `.superpowers/sdd/2026-12-01-cryopod-rust-port/task-7-report.md`.
+
+## adopt, setup, uninstall, alias (Task 8)
+
+### API mapping
+
+| Go | Rust |
+|---|---|
+| `adopt.Find`, `Apply`, `Report` | `Adopter::{find, apply, report}` (`src/adopt/mod.rs`) |
+| `Candidate.Skip` string, constants `Unverified`, `PlainTab`, `UnderPod` | `Option<Skip>` enum, `Skip::text()` gives Go's text |
+| `Candidate.Mux` string | `Mux::{Herdr, Tmux, Terminal}` |
+| `Report(cs, dry, includeUnverified, w)` | `report(cs, Run, Verify, w)` (no bool parameters) |
+| test hooks `findInfo`, `cryopodCmd`, `inMuxOrAgent`, `PATH` env | fields of `Adopter`; tests set `path` instead of the process `PATH` |
+| `herdr.go`, `tmux.go` | `src/adopt/{herdr,tmux}.rs` |
+| `promptEmpty`, `emptyAfterPrompt`, `sgrFaint` | `src/adopt/screen.rs` (no regex crate: hand-written ANSI matcher) |
+| `cli.aliasRun`, `setupRun`, `uninstallRun`, `writeThrough` | `src/cli/setup.rs`; `setup_run` takes `home`, `$SHELL` and an `Input` (`Terminal` or `Piped`) |
+
+### Test mapping
+
+| Go | Rust |
+|---|---|
+| `adopt_test.go`: 21 tests (`TestHerdrCandidates` ... `TestPromptContinuationLines`) | `adopt::tests`, same names in snake case (21) |
+| `TestMain` leak guard (orphan claude of the test binary) | `Detached::drop`: kills the stand-in's process group, waits until the group is gone, fails the test (`LEAK`) if not; `leak_guard_reaps_stand_ins` |
+| `setup_test.go`: 10 tests | `cli::setup::tests`, same names (10), plus `uninstall_without_end_marker_changes_nothing` |
+| goldens `alias*`, `setup_*`, `adopt_*`, `adopt-typed` | `tests/shell_golden.rs`: runs `tests/golden/capture.sh` against the Rust binary and compares 12 files byte for byte |
+
+### Deliberate differences
+
+- **Stand-ins are detached.** Go started them as children of the test; they sat under whatever
+  pod ran the tests. Here `sh -c '"$@" & echo $!'` forks them, so init adopts them; a pane
+  shell is a detached `sh`. The stand-in is a symlink named `claude` to the test binary, run with
+  `--exact adopt::tests::helper_sleep --test-threads=1` (so its argv holds those two flags, which
+  the resume command keeps; the tests expect them). The fake `claude --help` lists a `--skip
+  <filter>` value flag (a libtest flag) to carry a value with a space.
+- **Leak guard per test, not per run.** libtest has no after-all hook, so each test's guard
+  checks its own groups. The `ps` check from the task (`$2==1 && $3=="claude"`) is run by hand.
+- **`under_pod` is deterministic.** Go walked a map: with a pod and an unreadable ancestor the
+  answer depended on order. Rust checks every ancestor: a pod wins, else any unreadable
+  same-user ancestor is an error, else not a pod. Both skip; only the reason text can differ.
+- **`abs_cryopod` returns "" (skip) when the executable path is not UTF-8 or no longer exists.**
+  Go typed the path anyway.
+- **Messages.** The no-exit message reads `did not exit in 20s` (as Go). Errors that wrap an OS
+  error use Rust's wording (`ESRCH: No such process`, `exit status: 1`). Not in the goldens.
+- **Rc files are read and written as bytes**, so a file that is not UTF-8 is not damaged.
+- **JSON.** herdr replies are read with serde; a missing `result` is an error, `null` is empty,
+  as in Go. Go's case-insensitive field names are not.
+- **`Info.active` unknown** (`None`) counts as idle for years, like Go's zero time.
+- `Table` gained `pids()`; `agents::clean_path` and `cli::look_path_in` are `pub(crate)`.
+  Dead-code expectations for `procs::{snapshot, argv, exec_path, start_time}`, `procs/argv.rs`
+  and `sys::procargs2` were removed (adopt calls them).
+
+### Preserved quirks
+
+- `emptyAfterPrompt` returns `!seen` for an escape it cannot parse, and a bad SGR parameter keeps
+  the faint state the earlier parameters set.
+- `adopt` lists every agent on the machine outside herdr and tmux as a plain tab, then runs
+  `lsof` for each one's folder.

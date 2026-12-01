@@ -1,0 +1,501 @@
+//! `alias`, `setup` and `uninstall`: the shell block that makes `claude` start under cryopod.
+
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::{look_path, look_path_in};
+use crate::agents;
+
+const START_MARKER: &str = "# >>> cryopod >>>";
+const END_MARKER: &str = "# <<< cryopod <<<";
+
+pub(super) fn alias(args: &[String]) -> i32 {
+    alias_run(args, None, &mut io::stdout().lock())
+}
+
+/// Runs at every shell start: `PATH` lookups only, nothing slow. `path` overrides `PATH`.
+fn alias_run(args: &[String], path: Option<&std::ffi::OsStr>, out: &mut dyn Write) -> i32 {
+    let fish = matches!(args, [a] if a == "--fish");
+    if !args.is_empty() && !fish {
+        eprintln!("usage: cryopod alias [--fish]");
+        return 2;
+    }
+    for n in agents::names() {
+        let found = match path {
+            Some(p) => look_path_in(n, p),
+            None => look_path(n),
+        };
+        if found.is_none() {
+            continue;
+        }
+        let eq = if fish { ' ' } else { '=' };
+        let _ = writeln!(out, "alias {n}{eq}'cryopod run {n}'");
+    }
+    0
+}
+
+fn block_text(shell: &str) -> String {
+    // if/fi, not &&: with cryopod missing the shell's $? stays 0
+    let line = if shell == "fish" {
+        "type -q cryopod; and cryopod alias --fish | source"
+    } else {
+        r#"if command -v cryopod >/dev/null 2>&1; then eval "$(cryopod alias)"; fi"#
+    };
+    format!("{START_MARKER}\n{line}\n{END_MARKER}\n")
+}
+
+/// The files to edit for a shell; `None` for an unknown shell.
+fn rc_files(shell: &str, home: &Path) -> Option<Vec<PathBuf>> {
+    match shell {
+        "zsh" => Some(vec![home.join(".zshrc")]),
+        "bash" => {
+            let mut fs = vec![home.join(".bashrc")];
+            let bp = home.join(".bash_profile");
+            if cfg!(target_os = "macos") && fs::read(&bp).is_ok_and(|b| !contains(&b, b".bashrc")) {
+                fs.push(bp);
+            }
+            Some(fs)
+        }
+        "fish" => Some(vec![home.join(".config").join("fish").join("config.fish")]),
+        _ => None,
+    }
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn has_block(s: &[u8]) -> bool {
+    let start = START_MARKER.as_bytes();
+    s.ends_with(start)
+        || s.windows(start.len() + 1)
+            .any(|w| w.starts_with(start) && w[start.len()] == b'\n')
+}
+
+/// Writes atomically to the real file behind a symlink, keeping its mode.
+fn write_through(path: &Path, data: &[u8]) -> io::Result<()> {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mode = fs::metadata(&path).map_or(0o644, |m| m.permissions().mode() & 0o777);
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let (tmp, mut file) = loop {
+        let tmp = dir.join(format!(
+            ".cryopod-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+        {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    };
+    let done = write_file(&mut file, data, mode).and_then(|()| fs::rename(&tmp, &path));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+fn write_file(file: &mut File, data: &[u8], mode: u32) -> io::Result<()> {
+    file.write_all(data)?;
+    file.set_permissions(fs::Permissions::from_mode(mode))?;
+    file.sync_all()
+}
+
+/// Where `setup` reads the answer from.
+enum Input<'a> {
+    /// A terminal: ask.
+    Terminal(&'a mut dyn BufRead),
+    /// Not a terminal: never write without `--yes`.
+    Piped,
+}
+
+pub(super) fn setup(args: &[String]) -> i32 {
+    let Some(home) = home_dir() else {
+        eprintln!("cryopod: $HOME is not defined");
+        return 1;
+    };
+    let shell = env::var("SHELL").unwrap_or_default();
+    let stdin = io::stdin();
+    let mut lock = stdin.lock();
+    let input = if stdin.is_terminal() {
+        Input::Terminal(&mut lock)
+    } else {
+        Input::Piped
+    };
+    setup_run(args, &home, &shell, input, &mut io::stdout().lock())
+}
+
+fn home_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+/// `shell` is `$SHELL` as it is (a path, or empty).
+fn setup_run(
+    args: &[String],
+    home: &Path,
+    shell: &str,
+    mut input: Input<'_>,
+    out: &mut dyn Write,
+) -> i32 {
+    let mut yes = false;
+    for a in args {
+        if a != "--yes" {
+            eprintln!("usage: cryopod setup [--yes]");
+            return 2;
+        }
+        yes = true;
+    }
+    let name = Path::new(shell)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let Some(files) = rc_files(name, home) else {
+        let _ = writeln!(
+            out,
+            "Unknown shell {shell:?}. Add these lines to your shell's startup file:"
+        );
+        for n in agents::names() {
+            let _ = writeln!(out, "alias {n}='cryopod run {n}'");
+        }
+        let _ = writeln!(out, r#"Or, in a POSIX shell: eval "$(cryopod alias)""#);
+        return 0;
+    };
+    for f in files {
+        let old = fs::read(&f).unwrap_or_default();
+        let shown = f.display();
+        if has_block(&old) {
+            let _ = writeln!(out, "{shown}: already set up. Nothing changed.");
+            continue;
+        }
+        let _ = writeln!(out, "Add this to {shown}:\n\n{}", block_text(name));
+        if !yes {
+            let Input::Terminal(r) = &mut input else {
+                let _ = writeln!(
+                    out,
+                    "Not a terminal, so nothing was written. Add it by hand, or run: cryopod setup --yes"
+                );
+                continue;
+            };
+            let _ = write!(out, "Add it? [y/N] ");
+            let _ = out.flush();
+            let mut ans = String::new();
+            let _ = r.read_line(&mut ans);
+            if !matches!(ans.trim().to_lowercase().as_str(), "y" | "yes") {
+                let _ = writeln!(out, "Nothing written.");
+                continue;
+            }
+        }
+        let mut data = old;
+        if !data.is_empty() && !data.ends_with(b"\n") {
+            data.push(b'\n');
+        }
+        data.extend_from_slice(block_text(name).as_bytes());
+        if let Err(e) = write_through(&f, &data) {
+            eprintln!("cryopod: {e}");
+            return 1;
+        }
+        let _ = writeln!(out, "Added to {shown}. Open a new shell to use it.");
+    }
+    0
+}
+
+pub(super) fn uninstall(args: &[String]) -> i32 {
+    if !args.is_empty() {
+        eprintln!("usage: cryopod uninstall");
+        return 2;
+    }
+    let Some(home) = home_dir() else {
+        eprintln!("cryopod: $HOME is not defined");
+        return 1;
+    };
+    uninstall_run(&home, &mut io::stdout().lock())
+}
+
+/// Strips the marker block from every known rc file, touching nothing else.
+fn uninstall_run(home: &Path, out: &mut dyn Write) -> i32 {
+    let (mut found, mut code) = (false, 0);
+    for f in [
+        ".zshrc",
+        ".bashrc",
+        ".bash_profile",
+        ".config/fish/config.fish",
+    ] {
+        let f = home.join(f);
+        let Ok(b) = fs::read(&f) else { continue };
+        if !has_block(&b) {
+            continue;
+        }
+        found = true;
+        let (mut keep, mut inside, mut done) = (Vec::new(), false, false);
+        for l in b.split_inclusive(|&c| c == b'\n') {
+            let t = trim_eol(l);
+            if !done && !inside && t == START_MARKER.as_bytes() {
+                inside = true;
+            } else if inside && t == END_MARKER.as_bytes() {
+                (inside, done) = (false, true);
+            } else if !inside {
+                keep.extend_from_slice(l);
+            }
+        }
+        if inside {
+            // no end marker: removing would eat the rest of the file
+            eprintln!(
+                "cryopod: {}: start marker without end marker; left unchanged",
+                f.display()
+            );
+            code = 1;
+            continue;
+        }
+        if let Err(e) = write_through(&f, &keep) {
+            eprintln!("cryopod: {e}");
+            code = 1;
+            continue;
+        }
+        let _ = writeln!(out, "Removed the cryopod block from {}.", f.display());
+    }
+    if !found {
+        let _ = writeln!(out, "no cryopod block found. Nothing to remove.");
+    }
+    code
+}
+
+/// The line without its trailing `\r` and `\n` characters.
+fn trim_eol(l: &[u8]) -> &[u8] {
+    let n = l
+        .iter()
+        .rposition(|b| !matches!(b, b'\r' | b'\n'))
+        .map_or(0, |i| i + 1);
+    &l[..n]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::io::Cursor;
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+
+    use super::*;
+    use crate::testutil::TempDir;
+
+    fn read(p: &Path) -> String {
+        fs::read_to_string(p).expect("read file")
+    }
+
+    /// Runs setup with `answer` typed on a terminal (`Some`) or with no terminal (`None`).
+    fn setup_with(home: &Path, shell: &str, answer: Option<&str>, args: &[&str]) -> (i32, String) {
+        let args: Vec<String> = args.iter().map(|&a| a.to_owned()).collect();
+        let mut out = Vec::new();
+        let mut typed = Cursor::new(answer.unwrap_or_default().as_bytes().to_vec());
+        let input = match answer {
+            Some(_) => Input::Terminal(&mut typed),
+            None => Input::Piped,
+        };
+        let code = setup_run(&args, home, shell, input, &mut out);
+        (code, String::from_utf8(out).expect("utf-8"))
+    }
+
+    fn uninstall(home: &Path) -> (i32, String) {
+        let mut out = Vec::new();
+        let code = uninstall_run(home, &mut out);
+        (code, String::from_utf8(out).expect("utf-8"))
+    }
+
+    #[test]
+    fn setup_asks_and_writes() {
+        let home = TempDir::new();
+        let rc = home.path().join(".zshrc");
+        fs::write(&rc, "export A=1\n").expect("write");
+        fs::set_permissions(&rc, fs::Permissions::from_mode(0o600)).expect("chmod");
+        setup_with(home.path(), "/bin/zsh", Some("n\n"), &[]);
+        assert_eq!(read(&rc), "export A=1\n", "n must not write");
+        setup_with(home.path(), "/bin/zsh", Some(""), &[]); // EOF = no
+        assert_eq!(read(&rc), "export A=1\n", "EOF must not write");
+        let (_, out) = setup_with(home.path(), "/bin/zsh", Some("YES\n"), &[]);
+        let got = read(&rc);
+        assert!(
+            got.matches(START_MARKER).count() == 1
+                && got.contains(
+                    r#"if command -v cryopod >/dev/null 2>&1; then eval "$(cryopod alias)"; fi"#
+                )
+                && got.starts_with("export A=1\n"),
+            "bad file: {got:?}"
+        );
+        assert!(out.contains("Add it? [y/N] "), "no prompt: {out:?}");
+        let mode = fs::metadata(&rc).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "mode lost");
+    }
+
+    #[test]
+    fn setup_idempotent() {
+        let home = TempDir::new();
+        let rc = home.path().join(".zshrc");
+        setup_with(home.path(), "/bin/zsh", Some("y\n"), &[]);
+        let first = read(&rc);
+        let (_, out) = setup_with(home.path(), "/bin/zsh", Some("y\n"), &[]);
+        assert!(
+            read(&rc) == first && out.contains("already set up"),
+            "not idempotent: {out:?}"
+        );
+    }
+
+    #[test]
+    fn setup_no_tty_needs_yes() {
+        let home = TempDir::new();
+        let rc = home.path().join(".zshrc");
+        setup_with(home.path(), "/bin/zsh", None, &[]);
+        assert!(!rc.exists(), "wrote without tty and without --yes");
+        setup_with(home.path(), "/bin/zsh", None, &["--yes"]);
+        assert!(read(&rc).contains(START_MARKER), "--yes must write");
+    }
+
+    #[test]
+    fn setup_fish_and_unknown() {
+        let home = TempDir::new();
+        setup_with(home.path(), "/usr/bin/fish", None, &["--yes"]);
+        let got = read(&home.path().join(".config/fish/config.fish"));
+        assert!(
+            got.contains("type -q cryopod; and cryopod alias --fish | source"),
+            "fish: {got:?}"
+        );
+        let home = TempDir::new();
+        let (code, out) = setup_with(home.path(), "/bin/nu", None, &["--yes"]);
+        assert!(
+            code == 0 && out.contains("alias claude='cryopod run claude'"),
+            "unknown: {code} {out:?}"
+        );
+        assert_eq!(
+            fs::read_dir(home.path()).expect("ls").count(),
+            0,
+            "unknown shell wrote files"
+        );
+    }
+
+    #[test]
+    fn setup_through_symlink() {
+        let home = TempDir::new();
+        let real = home.path().join("dots").join("zshrc");
+        fs::create_dir_all(real.parent().expect("parent")).expect("mkdir");
+        fs::write(&real, "x\n").expect("write");
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).expect("chmod");
+        let link = home.path().join(".zshrc");
+        symlink(&real, &link).expect("symlink");
+        setup_with(home.path(), "/bin/zsh", Some("y\n"), &[]);
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("lstat")
+                .file_type()
+                .is_symlink(),
+            "symlink replaced"
+        );
+        assert!(read(&real).contains(START_MARKER), "target not written");
+        assert_eq!(
+            fs::metadata(&real).expect("stat").permissions().mode() & 0o777,
+            0o640,
+            "mode lost"
+        );
+    }
+
+    #[test]
+    fn uninstall_removes_only_block() {
+        let home = TempDir::new();
+        let rc = home.path().join(".zshrc");
+        let orig = "# before\r\nexport A=1\n\n  weird   \nlast line no newline";
+        fs::write(&rc, orig).expect("write");
+        setup_with(home.path(), "/bin/zsh", Some("y\n"), &[]);
+        let (code, out) = uninstall(home.path());
+        assert_eq!(code, 0, "{out}");
+        let got = read(&rc);
+        assert!(
+            !got.contains("cryopod") && got.starts_with(orig),
+            "got {got:?}"
+        );
+        // tail after block survives
+        fs::write(&rc, format!("a\n{}b\n", block_text("zsh"))).expect("write");
+        uninstall(home.path());
+        assert_eq!(read(&rc), "a\nb\n");
+        let (code, out) = uninstall(home.path());
+        assert!(code == 0 && out.contains("no cryopod block"), "{out}");
+    }
+
+    #[test]
+    fn alias_only_installed_agents() {
+        let bin = TempDir::new();
+        let codex = bin.path().join("codex");
+        fs::write(&codex, "#!/bin/sh\n").expect("write");
+        fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let path: &OsStr = bin.path().as_os_str();
+        let mut out = Vec::new();
+        alias_run(&[], Some(path), &mut out);
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            "alias codex='cryopod run codex'\n"
+        );
+        out.clear();
+        alias_run(&["--fish".to_owned()], Some(path), &mut out);
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            "alias codex 'cryopod run codex'\n"
+        );
+    }
+
+    #[test]
+    fn uninstall_removes_old_unguarded_block() {
+        let home = TempDir::new();
+        let rc = home.path().join(".zshrc");
+        fs::write(
+            &rc,
+            format!("a\n{START_MARKER}\neval \"$(cryopod alias)\"\n{END_MARKER}\nb\n"),
+        )
+        .expect("write");
+        assert_eq!(uninstall(home.path()).0, 0);
+        assert_eq!(read(&rc), "a\nb\n");
+    }
+
+    /// The v2.0 block body used `&&`; uninstall still removes it.
+    #[test]
+    fn uninstall_removes_old_and_block() {
+        let home = TempDir::new();
+        let rc = home.path().join(".zshrc");
+        let old = r#"command -v cryopod >/dev/null 2>&1 && eval "$(cryopod alias)""#;
+        fs::write(&rc, format!("a\n{START_MARKER}\n{old}\n{END_MARKER}\nb\n")).expect("write");
+        assert_eq!(uninstall(home.path()).0, 0);
+        assert_eq!(read(&rc), "a\nb\n");
+    }
+
+    /// With cryopod not on PATH the block must leave `$?` at 0, so a prompt shows no error.
+    #[test]
+    fn block_keeps_status_zero_without_cryopod() {
+        let script = format!("PATH=/nonexistent; {}echo \"status=$?\"", block_text("zsh"));
+        let out = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output()
+            .expect("run sh");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "status=0");
+    }
+
+    #[test]
+    fn uninstall_without_end_marker_changes_nothing() {
+        let home = TempDir::new();
+        let rc = home.path().join(".zshrc");
+        let text = format!("a\n{START_MARKER}\nkeep me\n");
+        fs::write(&rc, &text).expect("write");
+        assert_eq!(uninstall(home.path()).0, 1);
+        assert_eq!(read(&rc), text);
+    }
+}

@@ -1,11 +1,14 @@
-//! The command line: dispatch, `run` with its pass-through rules, `list`, `freeze`, `thaw` and
-//! `version`.
+//! The command line: dispatch, `run` with its pass-through rules, `list`, `freeze`, `thaw`,
+//! `adopt`, `alias`, `setup`, `uninstall` and `version`.
 
+mod adopt;
 mod freeze;
 mod list;
 mod run;
+mod setup;
 
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -52,6 +55,10 @@ pub(crate) fn main(args: Vec<String>) -> i32 {
         "list" | "ls" => list::list(rest),
         "freeze" => freeze::freeze(rest),
         "thaw" => freeze::thaw(rest),
+        "adopt" => adopt::adopt(rest),
+        "alias" => setup::alias(rest),
+        "setup" => setup::setup(rest),
+        "uninstall" => setup::uninstall(rest),
         "version" | "--version" | "-V" => {
             // A closed stdout is not worth a panic (and an abort) here.
             let _ = writeln!(io::stdout(), "cryopod {VERSION}");
@@ -127,8 +134,15 @@ pub(crate) fn look_path(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         return is_executable(Path::new(name)).then(|| PathBuf::from(name));
     }
-    let path = env::var_os("PATH")?;
-    let found = env::split_paths(&path)
+    look_path_in(name, &env::var_os("PATH")?)
+}
+
+/// [`look_path`] over an explicit `PATH` value (tests and `adopt` pass their own).
+pub(crate) fn look_path_in(name: &str, path: &OsStr) -> Option<PathBuf> {
+    if name.contains('/') {
+        return is_executable(Path::new(name)).then(|| PathBuf::from(name));
+    }
+    let found = env::split_paths(path)
         .map(|dir| dir.join(name))
         .find(|p| is_executable(p))?;
     found.is_absolute().then_some(found)

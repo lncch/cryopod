@@ -27,7 +27,6 @@ pub(crate) struct Table(HashMap<i32, Proc>);
 const SHELLS: [&str; 5] = ["bash", "zsh", "sh", "fish", "dash"];
 
 /// Lists every process with one `ps` call.
-#[cfg_attr(not(test), expect(dead_code, reason = "adopt (Task 8) calls it"))]
 pub(crate) fn snapshot() -> io::Result<Table> {
     snapshot_where(&|_| true)
 }
@@ -79,20 +78,17 @@ fn snapshot_where(keep: &dyn Fn(&str) -> bool) -> io::Result<Table> {
 }
 
 /// The exact argv of `pid`.
-#[cfg_attr(not(test), expect(dead_code, reason = "adopt (Task 8) calls it"))]
 pub(crate) fn argv(pid: i32) -> io::Result<Vec<String>> {
     argv::read_argv(pid)
 }
 
 /// The file `pid` was started from. A process can change its argv[0] (a pod does), not this.
 /// On Linux a ` (deleted)` suffix, added when the file was replaced on disk, is dropped.
-#[cfg_attr(not(test), expect(dead_code, reason = "adopt (Task 8) calls it"))]
 pub(crate) fn exec_path(pid: i32) -> io::Result<PathBuf> {
     argv::read_exec_path(pid)
 }
 
 /// Now minus the process's elapsed time; `None` if `pid` is unknown.
-#[cfg_attr(not(test), expect(dead_code, reason = "adopt (Task 8) calls it"))]
 pub(crate) fn start_time(table: &Table, pid: i32) -> Option<SystemTime> {
     SystemTime::now().checked_sub(table.get(pid)?.elapsed)
 }
@@ -100,6 +96,25 @@ pub(crate) fn start_time(table: &Table, pid: i32) -> Option<SystemTime> {
 impl Table {
     pub(crate) fn get(&self, pid: i32) -> Option<&Proc> {
         self.0.get(&pid)
+    }
+
+    /// Every pid in the table, in no particular order.
+    pub(crate) fn pids(&self) -> impl Iterator<Item = i32> + '_ {
+        self.0.keys().copied()
+    }
+
+    /// A table of the given rows (tests build tables by hand).
+    #[cfg(test)]
+    pub(crate) fn from_procs(rows: impl IntoIterator<Item = Proc>) -> Table {
+        Table(rows.into_iter().map(|p| (p.pid, p)).collect())
+    }
+
+    /// Renames a row (tests: macOS `ps` shows argv[0], Linux the file name).
+    #[cfg(test)]
+    pub(crate) fn set_comm(&mut self, pid: i32, comm: &str) {
+        if let Some(p) = self.0.get_mut(&pid) {
+            comm.clone_into(&mut p.comm);
+        }
     }
 
     pub(crate) fn descendants(&self, pid: i32) -> Vec<i32> {

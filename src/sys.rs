@@ -261,10 +261,6 @@ pub(crate) fn exec_as(
 /// The raw `kern.procargs2` bytes of `pid` (macOS): an int32 argc, the exec path, padding, the
 /// argv strings, then the environment.
 #[cfg(target_os = "macos")]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, procs, has none yet")
-)]
 pub(crate) fn procargs2(pid: i32) -> io::Result<Vec<u8>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut len: libc::size_t = 0;
