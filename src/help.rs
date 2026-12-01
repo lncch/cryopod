@@ -783,6 +783,10 @@ Options:
 
     /// A `--help` that hangs while a grandchild holds its stdout: on timeout the whole process
     /// group dies (grandchild too), so the pipe closes and the reader thread ends.
+    ///
+    /// On a busy machine the 500 ms timeout can kill the script before it writes the
+    /// grandchild's pid; such a run has nothing to check, so it is tried again (at most 3
+    /// times). Every run that wrote a pid gets the full check.
     #[test]
     fn help_timeout_kills_the_grandchild_holding_stdout() {
         use nix::sys::signal::kill;
@@ -795,15 +799,25 @@ Options:
             pidfile.display()
         );
         write_exe(&bin, &script);
-        let start = Instant::now();
-        assert_eq!(run_help(&bin, &[], Duration::from_millis(500)), None);
-        assert!(
-            start.elapsed() < Duration::from_secs(3),
-            "run_help took {:?}",
-            start.elapsed()
-        );
-        let pid: i32 = fs::read_to_string(&pidfile)
-            .unwrap()
+        let mut written = None;
+        for _ in 0..3 {
+            let start = Instant::now();
+            assert_eq!(run_help(&bin, &[], Duration::from_millis(500)), None);
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "run_help took {:?}",
+                start.elapsed()
+            );
+            // `echo $! > f` creates f before it writes: an empty file is not written yet.
+            if let Ok(text) = fs::read_to_string(&pidfile) {
+                if !text.trim().is_empty() {
+                    written = Some(text);
+                    break;
+                }
+            }
+        }
+        let pid: i32 = written
+            .expect("the script never wrote its pidfile in 3 tries")
             .trim()
             .parse()
             .unwrap();

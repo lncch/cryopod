@@ -249,9 +249,11 @@ after):
 - `state::tests::dripping_client_is_cut_off_at_the_read_deadline`: "cut off after 991 ms, want
   about 1 s". The server's 1 s starts at accept; the test's clock now starts before `connect`.
 
-Still open (needs the owner's OK): `help_timeout_kills_the_grandchild_holding_stdout` fails when
-its script is killed by the 500 ms timeout before it writes its pidfile. macOS: 2 of 15 full
-runs today, 1 of 15 on the code before today (94af104), so it is older than these changes.
+`help_timeout_kills_the_grandchild_holding_stdout` failed when its script was killed by the
+500 ms timeout before it wrote its pidfile (macOS: 2 of 15 full runs; 1 of 15 on the code before
+these changes, 94af104). With the owner's OK, a run that wrote no pid is tried again, at most
+3 times; every run that wrote one gets the full check, same limits. After: macOS 20 of 20 and
+Linux 20 of 20 full runs pass.
 
 Zombie note: in a container whose process 1 does not reap orphans (for example `su` as
 process 1), killed test processes stay zombies, `kill(pid, 0)` still succeeds on them, and 13
