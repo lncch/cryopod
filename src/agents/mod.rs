@@ -157,8 +157,8 @@ pub(crate) trait Agent: Send + Sync {
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String>;
 }
 
-pub(crate) fn names() -> [&'static str; 5] {
-    ["claude", "codex", "gemini", "opencode", "grok"]
+pub(crate) fn names() -> [&'static str; 6] {
+    ["claude", "codex", "gemini", "opencode", "grok", "kilo"]
 }
 
 /// `None` for an unsupported agent name.
@@ -169,6 +169,7 @@ pub(crate) fn new(name: &str, bin: &Path, state_dir: &Path) -> Option<Box<dyn Ag
         "gemini" => Box::new(gemini::Gemini::new(bin, state_dir)),
         "opencode" => Box::new(opencode::OpenCode::new(bin, state_dir)),
         "grok" => Box::new(grok::Grok::new(bin, state_dir)),
+        "kilo" => Box::new(opencode::OpenCode::kilo(bin, state_dir)),
         _ => return None,
     })
 }

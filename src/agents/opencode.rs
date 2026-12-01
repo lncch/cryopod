@@ -1,4 +1,4 @@
-//! opencode: `opencode session list --format json`, run in the pod's folder.
+//! opencode and its fork Kilo Code: `<agent> session list --format json`, run in the pod's folder.
 
 use std::collections::HashSet;
 use std::env;
@@ -19,14 +19,30 @@ use crate::help::{self, Positionals};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The `Duration` is the `session list` deadline (a field so tests can shorten it).
-pub(super) struct OpenCode(pub(super) Base, pub(super) Duration);
+/// The `Duration` is the `session list` deadline (a field so tests can shorten it); the `str`
+/// names the env var that overrides the binary (a test hook).
+pub(super) struct OpenCode(pub(super) Base, pub(super) Duration, &'static str);
 
 impl OpenCode {
     pub(super) fn new(bin: &Path, state_dir: &Path) -> OpenCode {
         let mut b = Base::new("opencode", bin, state_dir);
         b.drop = HashSet::from(["-c", "--continue", "-s", "--session", "--fork", "--prompt"]);
-        OpenCode(b, LIST_TIMEOUT)
+        OpenCode(b, LIST_TIMEOUT, "CRYOPOD_OPENCODE_BIN")
+    }
+
+    /// Kilo Code CLI, an opencode fork with the same session list and flags.
+    pub(super) fn kilo(bin: &Path, state_dir: &Path) -> OpenCode {
+        let mut b = Base::new("kilo", bin, state_dir);
+        b.drop = HashSet::from([
+            "-c",
+            "--continue",
+            "-s",
+            "--session",
+            "--fork",
+            "--cloud-fork",
+            "--prompt",
+        ]);
+        OpenCode(b, LIST_TIMEOUT, "CRYOPOD_KILO_BIN")
     }
 }
 
@@ -105,7 +121,7 @@ impl Agent for OpenCode {
     }
 
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {
-        let bin = env::var_os("CRYOPOD_OPENCODE_BIN")
+        let bin = env::var_os(self.2)
             .filter(|v| !v.is_empty())
             .map_or_else(|| self.0.bin.clone(), Into::into);
         let mut cmd = Command::new(bin);
@@ -145,7 +161,7 @@ impl Agent for OpenCode {
             pod,
             |s| &s.id,
             |s| from_unix_ms_f64(s.created),
-            "opencode",
+            self.name(),
         )?
         .map(|s| Info {
             active: from_unix_ms_f64(s.updated).or(Some(SystemTime::UNIX_EPOCH)),

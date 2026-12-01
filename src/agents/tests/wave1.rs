@@ -9,6 +9,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::super::grok::Grok;
+use super::super::opencode::OpenCode;
 use super::super::{Agent, FindError, Info, PodView};
 use super::{now, pod, strings, write};
 use crate::testutil::TempDir;
@@ -215,5 +216,130 @@ fn grok_resume_argv() {
     assert_eq!(
         g.resume_argv("grok", &strings(&["-c", "-m", "x"]), &empty),
         ["grok", "-m", "x"]
+    );
+}
+
+// ---- kilo ----
+
+const KILO_HELP: &str = "kilo [project]
+
+Commands:
+  kilo run [message..]     run kilo with a message
+  kilo session             manage sessions
+  kilo [project]           start kilo tui                         [default]
+
+Options:
+  -m, --model         model to use in the format of provider/model    [string]
+  -c, --continue      continue the last session                      [boolean]
+  -s, --session       session id to continue                          [string]
+      --fork          fork the session when continuing               [boolean]
+      --cloud-fork    fetch session from cloud and continue locally  [boolean]
+      --prompt        prompt to use                                   [string]
+";
+
+/// A fake `kilo` that prints `rows` only for the exact `session list` call cryopod makes
+/// (in `session list`, `-s` means search, so it must not be passed).
+fn fake_kilo(dir: &TempDir, rows: &serde_json::Value) -> std::path::PathBuf {
+    let bin = dir.path().join("kilo");
+    crate::testutil::write_exe(
+        &bin,
+        &format!(
+            "#!/bin/sh\n[ \"$*\" = \"session list --format json -n 50\" ] || exit 3\ncat <<'X'\n{rows}\nX\n"
+        ),
+    );
+    bin
+}
+
+fn kilo(bin: &Path) -> OpenCode {
+    let mut k = OpenCode::kilo(bin, Path::new(""));
+    k.0.set_help(KILO_HELP, "kilo");
+    k
+}
+
+fn dir_pod(dir: &TempDir) -> PodView {
+    PodView {
+        cwd: dir.path().to_str().unwrap().to_owned(),
+        ..pod(None)
+    }
+}
+
+#[test]
+fn kilo_args() {
+    let k = kilo(Path::new(""));
+    assert_eq!(k.name(), "kilo");
+    assert!(k.interactive(&strings(&[])));
+    assert!(k.interactive(&strings(&["myproj", "-m", "a/b"])));
+    assert!(!k.interactive(&strings(&["run", "hi"])));
+    assert!(!k.interactive(&strings(&["session", "list"])));
+    assert_eq!(
+        k.recorded_id(&strings(&["-s", "ses_1"])).as_deref(),
+        Some("ses_1")
+    );
+    assert_eq!(
+        k.recorded_id(&strings(&["--session=ses_2"])).as_deref(),
+        Some("ses_2")
+    );
+    assert!(k.resumes_unnamed(&strings(&["-c"])) && !k.resumes_unnamed(&strings(&["-s", "x"])));
+}
+
+#[test]
+fn kilo_uses_its_session_list_and_env_hook() {
+    let _env = crate::testutil::env_lock();
+    let ms = super::now_ms();
+    let dir = TempDir::new();
+    let d = dir.path().to_str().unwrap();
+    let rows = json!([
+        {"id": "ses_new", "title": "t", "created": ms + 500, "updated": ms + 900, "directory": d, "status": {"type": "busy"}},
+        {"id": "ses_old", "title": "o", "created": ms - 999_999, "updated": ms, "directory": d},
+    ]);
+    let bin = fake_kilo(&dir, &rows);
+    let got = kilo(&bin).find(&dir_pod(&dir)).unwrap().unwrap();
+    assert_eq!((got.sid.as_str(), got.title.as_str()), ("ses_new", "t"));
+    assert!(!got.busy_known, "status is in-memory only: {got:?}");
+    // a recorded old session in the folder is still this pod's
+    let p = PodView {
+        recorded: Some("ses_old".into()),
+        ..dir_pod(&dir)
+    };
+    assert!(
+        ambiguous(&kilo(&bin).find(&p)),
+        "ses_new is fresh and not ses_old"
+    );
+    // two fresh sessions: refuse
+    let two = TempDir::new();
+    let t = two.path().to_str().unwrap();
+    let bin2 = fake_kilo(
+        &two,
+        &json!([{"id": "a", "created": ms + 1, "directory": t}, {"id": "b", "created": ms + 2, "directory": t}]),
+    );
+    assert!(ambiguous(&kilo(&bin2).find(&dir_pod(&two))));
+    // CRYOPOD_KILO_BIN replaces a missing binary (and CRYOPOD_OPENCODE_BIN does not)
+    let missing = kilo(&dir.path().join("missing"));
+    std::env::set_var("CRYOPOD_OPENCODE_BIN", &bin);
+    let via_opencode_var = missing.find(&dir_pod(&dir)).unwrap();
+    std::env::remove_var("CRYOPOD_OPENCODE_BIN");
+    std::env::set_var("CRYOPOD_KILO_BIN", &bin);
+    let via_kilo_var = missing.find(&dir_pod(&dir)).unwrap();
+    std::env::remove_var("CRYOPOD_KILO_BIN");
+    assert!(via_opencode_var.is_none());
+    assert_eq!(via_kilo_var.unwrap().sid, "ses_new");
+}
+
+#[test]
+fn kilo_resume_argv() {
+    let k = kilo(Path::new(""));
+    let args = strings(&[
+        "myproj",
+        "--prompt",
+        "hi",
+        "-m",
+        "a/b",
+        "--cloud-fork",
+        "--fork",
+        "-c",
+    ]);
+    assert_eq!(
+        k.resume_argv("kilo", &args, &info("SID")),
+        ["kilo", "myproj", "-m", "a/b", "-s", "SID"]
     );
 }
