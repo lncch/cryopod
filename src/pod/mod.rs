@@ -21,6 +21,9 @@ use signal_hook::iterator::Signals;
 
 use crate::sys;
 
+mod safety;
+mod unsent;
+
 /// After the agent exits, how long its last output may take to drain; a leftover grandchild
 /// can hold the PTY open forever.
 const DRAIN_WAIT: Duration = Duration::from_secs(2);

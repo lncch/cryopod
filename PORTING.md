@@ -251,3 +251,19 @@ No async runtime. No new `unsafe`.
   of one embedded struct; the four adapters share `Base`.
 - **`cli::run`** checks the terminal before it calls `interactive` (which may run `--help`), as
   v0.2.1 did; an unsupported name still passes through unchanged.
+
+## Unsent tracker and safety (Task 6)
+
+Go `unsent_test.go` -> `src/pod/unsent.rs` (8 tests, 47 table rows run whole and one byte at a time,
+14 sent-line rows, Ghostty capture, line cap, OSC cap, Esc-then-type split). Go `safety_test.go` ->
+`src/pod/safety.rs` (8 tests: order of all refusals, Force, pinned without reason, busy-known idle
+reference, transcript activity, epoch fallback, frozen reason strings, `ago`). Go's `printable` and
+`ShellQuote` test belongs to later tasks.
+
+- **Types**: `Input.last_key`/`last_output` are `Option<SystemTime>` (Go: zero time); `find_err` is
+  the error text; `busy_shells`/`agent_children` are counts (Go: pid slices; only `len` was read).
+  `Check` returns `Option<String>` (None = may freeze). `Force` is an enum.
+- **Idle in the future**: a last-use time after `now` counts as an idle of zero (Go: negative);
+  the two differ only when `idle_for` is zero.
+- **Line text**: a line cut inside a UTF-8 character (256-byte cap) is read lossily; Go copied the bytes.
+- **Dead-code expectation** on both files until the pod loop and freeze (Tasks 7-9) call them.
