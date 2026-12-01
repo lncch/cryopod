@@ -134,8 +134,10 @@ and written by a 60-line reader/writer.
   rebuilt by running the agent again.
 - **Relative `bin` path.** The key uses `canonicalize` (absolute); Go's `EvalSymlinks` keeps a
   relative path relative. `look_path` returns absolute paths in the normal case, so the keys match.
-- **Help timeout.** Same 30 s and 1 s output grace as Go; on timeout the child is killed, not
-  its process group (as Go).
+- **Help timeout.** Same 30 s and 1 s output grace as Go. The `--help` child runs in its own
+  process group; on the timeout, or when the grace runs out with the pipe still open, the whole
+  group is killed (Go killed only the child), so a grandchild holding the pipe dies and the
+  reader thread ends (polish round). Being its own group, it does not get the terminal's Ctrl-C.
 - **`Descendants` cycle guard added** (a bug fix). Go v0.2.1 looped forever on a cycle, such as
   pid 0 with ppid 0 on macOS; the Rust walk skips pids it has seen (`descendants_survive_cycles`).
 - **Dead-code expectation.** `help.rs` and `procs/mod.rs` carry a module-level

@@ -5,11 +5,15 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+use nix::sys::signal::{killpg, Signal};
+use nix::unistd::Pid;
 
 /// How a flag takes its value, read from the help text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,7 +307,7 @@ pub(crate) fn load(state_dir: &Path, bin: &Path, sub: &[&str]) -> Help {
     if let Some(h) = fs::read_to_string(&path).ok().and_then(|t| from_json(&t)) {
         return h;
     }
-    let Some(text) = run_help(bin, sub) else {
+    let Some(text) = run_help(bin, sub, HELP_TIMEOUT) else {
         return Help::default(); // not cached
     };
     let prog = bin.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -334,8 +338,8 @@ fn cache_key(key: &str) -> String {
 }
 
 /// The combined stdout and stderr of `bin [sub...] --help`; `None` if it did not start, did
-/// not end in 30 s or kept its output open. A non-zero exit still prints help, so it counts.
-fn run_help(bin: &Path, sub: &[&str]) -> Option<Vec<u8>> {
+/// not end within `timeout` (30 s in use) or kept its output open. A non-zero exit still prints help, so it counts.
+fn run_help(bin: &Path, sub: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     let (mut reader, writer) = io::pipe().ok()?;
     let mut cmd = Command::new(bin);
     cmd.args(sub)
@@ -343,8 +347,10 @@ fn run_help(bin: &Path, sub: &[&str]) -> Option<Vec<u8>> {
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(writer.try_clone().ok()?)
-        .stderr(writer);
+        .stderr(writer)
+        .process_group(0); // its own group, so a timeout can kill grandchildren holding the pipe
     let mut child = cmd.spawn().ok()?;
+    let group = Pid::from_raw(i32::try_from(child.id()).ok()?);
     drop(cmd); // closes our copies of the write end, so the reader sees the end
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -352,19 +358,24 @@ fn run_help(bin: &Path, sub: &[&str]) -> Option<Vec<u8>> {
         let _ = reader.read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
-    let deadline = Instant::now() + HELP_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             _ => {
-                let _ = child.kill();
+                let _ = killpg(group, Signal::SIGKILL);
                 let _ = child.wait();
                 return None;
             }
         }
     }
-    rx.recv_timeout(Duration::from_secs(1)).ok()
+    let out = rx.recv_timeout(Duration::from_secs(1)).ok();
+    if out.is_none() {
+        // a grandchild still holds the pipe: end it, so the reader thread ends too
+        let _ = killpg(group, Signal::SIGKILL);
+    }
+    out
 }
 
 // The cache file is `{"flags":{"-r":"optional",...},"cmds":["a","b"]}` with sorted keys, as Go's
@@ -755,6 +766,43 @@ Options:
         assert_eq!(b, a);
         let runs = fs::read_to_string(&count).unwrap().matches('x').count();
         assert_eq!(runs, 1, "binary ran {runs} times, want 1");
+    }
+
+    /// A `--help` that hangs while a grandchild holds its stdout: on timeout the whole process
+    /// group dies (grandchild too), so the pipe closes and the reader thread ends.
+    #[test]
+    fn help_timeout_kills_the_grandchild_holding_stdout() {
+        use nix::sys::signal::kill;
+        use nix::unistd::Pid;
+        let dir = TempDir::new();
+        let pidfile = dir.path().join("grandchild");
+        let bin = dir.path().join("hangs");
+        let script = format!(
+            "#!/bin/sh\nsleep 60 &\necho $! > {}\nsleep 60\n",
+            pidfile.display()
+        );
+        fs::write(&bin, script).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        assert_eq!(run_help(&bin, &[], Duration::from_millis(500)), None);
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "run_help took {:?}",
+            start.elapsed()
+        );
+        let pid: i32 = fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while kill(Pid::from_raw(pid), None).is_ok() {
+            if Instant::now() > deadline {
+                let _ = kill(Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
+                panic!("the grandchild {pid} outlived the timeout");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     // The next tests cover what Go's tests did not: the cache file format Go v0.2.1 wrote.
