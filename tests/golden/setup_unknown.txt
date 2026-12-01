@@ -12,5 +12,6 @@ alias crush='cryopod run crush'
 alias cursor-agent='cryopod run cursor-agent'
 alias goose='cryopod run goose'
 alias droid='cryopod run droid'
+alias auggie='cryopod run auggie'
 alias openhands='cryopod run openhands'
 Or, in a POSIX shell: eval "$(cryopod alias)"

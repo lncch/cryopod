@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use serde_json::json;
 use time::OffsetDateTime;
 
+use super::super::auggie::{folder as auggie_folder, Auggie};
 use super::super::crush::Crush;
 use super::super::cursor::Cursor;
 use super::super::droid::{folder as droid_folder, Droid};
@@ -1522,6 +1523,350 @@ fn droid_resume_argv() {
         d.resume_argv("droid", &strings(&["--auto", "low", "hi"]), &empty)
             .join(" "),
         "droid --auto low"
+    );
+}
+
+// ---- auggie ----
+
+fn auggie() -> Auggie {
+    Auggie::new(Path::new(""), Path::new(""))
+}
+
+/// A session file of project `proj` (the pod's folder or its git root): a header born at
+/// `born`, `messages` message lines and `extra` header fields; last written at `written`.
+fn auggie_session(
+    home: &Path,
+    proj: &str,
+    id: &str,
+    born: SystemTime,
+    written: SystemTime,
+    messages: usize,
+    extra: &serde_json::Value,
+) {
+    let mut head = json!({"type": "session", "version": 3, "id": id,
+                          "timestamp": super::rfc3339(born), "cwd": proj});
+    if let (Some(h), Some(e)) = (head.as_object_mut(), extra.as_object()) {
+        h.extend(e.clone());
+    }
+    let mut body = format!("{head}\n");
+    for i in 0..messages {
+        let _ = writeln!(
+            body,
+            "{{\"type\":\"message\",\"id\":\"{i:08x}\",\"message\":{{\"role\":\"user\"}}}}"
+        );
+    }
+    let path = home
+        .join("sessions-v2")
+        .join(auggie_folder(proj))
+        .join(format!("{id}.jsonl"));
+    write(&path, &body);
+    set_mtime(&path, written);
+}
+
+#[test]
+fn auggie_args() {
+    let a = auggie();
+    for args in [
+        &[][..],
+        &["fix the bug"],
+        &["@src/main.rs", "explain"],
+        &["--session", U1],
+        &["-c"],
+        &["-r"],
+        &["--model", "opus", "-ne"],
+        &["--model", "m", "list"],
+    ] {
+        assert!(a.interactive(&strings(args)), "{args:?}");
+    }
+    for args in [
+        &["-p", "hi"][..],
+        &["--print", "hi"],
+        &["--mode", "json"],
+        &["--acp"],
+        &["--list-models"],
+        &["list"],
+        &["session", "list"],
+        &["mcp"],
+        &["auth", "login"],
+        &["-v"],
+        &["--help"],
+    ] {
+        assert!(!a.interactive(&strings(args)), "{args:?}");
+    }
+    for (args, want) in [
+        (&["--session", U1][..], Some(U1)),
+        (
+            &["--session=11111111-1111-4111-8111-111111111111", "hi"],
+            Some(U1),
+        ),
+        // a prefix may match several sessions (the newest wins), a path names a file
+        (&["--session", "1111"], None),
+        (
+            &["--session", "/x/11111111-1111-4111-8111-111111111111.jsonl"],
+            None,
+        ),
+        (&["--session"], None),
+        (&["-c"], None),
+        (&["-r"], None),
+        (&["--session", U1, "-c"], None),
+        (&["--fork", U1], None),
+        (&["--session", U1, "--session", U2], None),
+    ] {
+        assert_eq!(a.recorded_id(&strings(args)).as_deref(), want, "{args:?}");
+    }
+    for (args, want) in [
+        (&["-c"][..], true),
+        (&["--continue"], true),
+        (&["-r"], true),
+        (&["--resume"], true),
+        (&["--session", "1111"], true),
+        (&["--session", "./s.jsonl"], true),
+        (&["--session"], true),
+        (&["--session", U1, "--session", U2], true),
+        (&["--session", U1], false),
+        (&["--fork", U1], false),
+        (&["fix it"], false),
+        (&[], false),
+    ] {
+        assert_eq!(a.resumes_unnamed(&strings(args)), want, "{args:?}");
+    }
+}
+
+#[test]
+fn auggie_finds_the_session_of_this_project() {
+    let home = TempDir::new();
+    let h = home.path();
+    let root = TempDir::new();
+    let repo = root.path().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    let repo_s = repo.to_string_lossy().into_owned();
+    let (old, late) = (now() - MIN, now() + Duration::from_secs(3));
+    auggie_session(h, &repo_s, U1, old, old, 4, &json!({}));
+    auggie_session(h, &repo_s, U2, late, late, 2, &json!({}));
+    // a session from a git subfolder is filed under the repository's root
+    let p = PodView {
+        cwd: format!("{repo_s}/sub"),
+        ..pod(Some(h))
+    };
+    let got = auggie().find(&p).unwrap().unwrap();
+    assert_eq!(got.sid, U2);
+    assert!(
+        !got.empty && !got.busy_known && got.active.is_some(),
+        "{got:?}"
+    );
+    // a file with only its header (and no queued input) has no messages: empty
+    auggie_session(h, &repo_s, U2, late, late, 0, &json!({}));
+    assert!(auggie().find(&p).unwrap().unwrap().empty);
+    // a pod started with --fork owns the fork, which names its parent file
+    let home = TempDir::new();
+    auggie_session(
+        home.path(),
+        "/w",
+        U2,
+        late,
+        late,
+        2,
+        &json!({"parentSession": "/x/1.jsonl"}),
+    );
+    let mut p = pod(Some(home.path()));
+    p.args = strings(&["--fork", U1]);
+    assert_eq!(auggie().find(&p).unwrap().unwrap().sid, U2);
+    // the recorded session, resumed
+    let home = TempDir::new();
+    auggie_session(home.path(), "/w", U1, old, late, 4, &json!({}));
+    let mut p = pod(Some(home.path()));
+    p.recorded = Some(U1.into());
+    assert_eq!(auggie().find(&p).unwrap().unwrap().sid, U1);
+}
+
+#[test]
+fn auggie_refuses_to_guess() {
+    let a = auggie();
+    let home = TempDir::new();
+    let h = home.path();
+    let (old, late) = (now() - MIN, now() + Duration::from_secs(3));
+    // auggie writes a session only after the first reply: nothing yet, nothing to freeze
+    assert!(a.find(&pod(Some(h))).unwrap().is_none());
+    auggie_session(h, "/w", U1, old, old, 4, &json!({}));
+    assert!(a.find(&pod(Some(h))).unwrap().is_none());
+    // a header and queued input but no message: cannot tell, refuse (never "empty")
+    let path = h
+        .join("sessions-v2")
+        .join(auggie_folder("/w"))
+        .join(format!("{U2}.jsonl"));
+    auggie_session(h, "/w", U2, late, late, 0, &json!({}));
+    let body = fs::read_to_string(&path).unwrap();
+    write(&path, &format!("{body}{{\"type\":\"queue_state\"}}\n"));
+    assert!(a.find(&pod(Some(h))).unwrap().is_none());
+    // a new child session (a /fork) moved the chat: refuse
+    auggie_session(h, "/w", U2, late, late, 2, &json!({}));
+    auggie_session(
+        h,
+        "/w",
+        U3,
+        late,
+        late,
+        1,
+        &json!({"parentSession": path.to_string_lossy()}),
+    );
+    assert!(ambiguous(&a.find(&pod(Some(h)))));
+    // two new sessions: refuse
+    auggie_session(h, "/w", U3, late, late, 1, &json!({}));
+    assert!(ambiguous(&a.find(&pod(Some(h)))));
+    // an unreadable new file: refuse
+    write(
+        h.join("sessions-v2")
+            .join(auggie_folder("/w"))
+            .join(format!("{U3}.jsonl")),
+        "{",
+    );
+    assert!(ambiguous(&a.find(&pod(Some(h)))));
+    // an older session written since the pod started (/resume in the TUI): refuse
+    let home = TempDir::new();
+    let h = home.path();
+    auggie_session(h, "/w", U1, old, late, 4, &json!({}));
+    auggie_session(h, "/w", U2, late, late, 1, &json!({}));
+    assert!(ambiguous(&a.find(&pod(Some(h)))));
+    // a recorded pod and a new session: refuse
+    auggie_session(h, "/w", U1, old, old, 4, &json!({}));
+    let mut p = pod(Some(h));
+    p.recorded = Some(U1.into());
+    assert!(ambiguous(&a.find(&p)));
+    // -c took the latest session: refuse
+    let mut p = pod(Some(h));
+    p.unknown_resume = true;
+    assert!(ambiguous(&a.find(&p)));
+    // a rival pod in the project started first
+    let home = TempDir::new();
+    auggie_session(home.path(), "/w", U2, late, late, 1, &json!({}));
+    let mut p = pod(Some(home.path()));
+    p.rivals = vec![Rival {
+        id: 9,
+        started: now(),
+        sid: String::new(),
+    }];
+    assert!(ambiguous(&a.find(&p)));
+    // flags that move the project or the store, or keep no session: nothing
+    for args in [
+        &["-w", "/x"][..],
+        &["--workspace-root=/x"],
+        &["--session-dir", "/s"],
+        &["--worktree"],
+        &["--no-session"],
+    ] {
+        let mut p = pod(Some(home.path()));
+        p.args = strings(args);
+        assert!(a.find(&p).unwrap().is_none(), "{args:?}");
+    }
+    // a header naming another folder (`/a-b` and `/a/b` share a folder name): not ours
+    let home = TempDir::new();
+    let path = home
+        .path()
+        .join("sessions-v2")
+        .join(auggie_folder("/w"))
+        .join(format!("{U2}.jsonl"));
+    write(
+        &path,
+        &format!(
+            "{}\n",
+            json!({"type": "session", "id": U2, "timestamp": super::rfc3339(late), "cwd": "/x"})
+        ),
+    );
+    assert!(a.find(&pod(Some(home.path()))).unwrap().is_none());
+}
+
+/// Auggie writes a session after the first reply: one from before anyone typed into the pod is
+/// another run's (`auggie -p`), unless the pod started with a first prompt.
+#[test]
+fn auggie_needs_a_key_typed_before_the_session() {
+    let home = TempDir::new();
+    let late = now() + Duration::from_secs(3);
+    auggie_session(home.path(), "/w", U2, late, late, 2, &json!({}));
+    let mut p = pod(Some(home.path()));
+    p.typed = None;
+    assert!(auggie().find(&p).unwrap().is_none(), "nothing typed yet");
+    p.typed = Some(now() + MIN);
+    assert!(
+        auggie().find(&p).unwrap().is_none(),
+        "born before the first key"
+    );
+    // `auggie "fix it"` sends its prompt with no key typed
+    p.args = strings(&["fix it"]);
+    assert_eq!(auggie().find(&p).unwrap().unwrap().sid, U2);
+}
+
+#[test]
+fn auggie_home_and_folder_names() {
+    assert_eq!(auggie_folder("/Users/a/proj"), "--Users-a-proj--");
+    assert_eq!(auggie_folder("/a:b\\c"), "--a-b-c--");
+    let _lock = env_lock();
+    let keys = ["AUGGIE_CODING_AGENT_DIR", "AUGMENT_CACHE_DIR", "HOME"];
+    let old = keys.map(|k| (k, env::var_os(k)));
+    env::set_var("HOME", "/h");
+    env::remove_var("AUGGIE_CODING_AGENT_DIR");
+    env::remove_var("AUGMENT_CACHE_DIR");
+    assert_eq!(auggie().home(), Some(PathBuf::from("/h/.augment")));
+    env::set_var("AUGMENT_CACHE_DIR", "~/cache");
+    assert_eq!(auggie().home(), Some(PathBuf::from("/h/cache")));
+    env::set_var("AUGGIE_CODING_AGENT_DIR", "/a");
+    assert_eq!(auggie().home(), Some(PathBuf::from("/a")));
+    for (k, v) in old {
+        match v {
+            Some(v) => env::set_var(k, v),
+            None => env::remove_var(k),
+        }
+    }
+}
+
+#[test]
+fn auggie_resume_argv() {
+    let a = auggie();
+    let full = Info {
+        sid: U2.into(),
+        ..Info::default()
+    };
+    for (args, want) in [
+        (&[][..], format!("auggie --session {U2}")),
+        (
+            &["fix the bug", "--model", "opus"],
+            format!("auggie --model opus --session {U2}"),
+        ),
+        (
+            &["--session", U1, "-ne", "--rule", "r.md"],
+            format!("auggie -ne --rule r.md --session {U2}"),
+        ),
+        (
+            &["-c", "--show-cost"],
+            format!("auggie --show-cost --session {U2}"),
+        ),
+        (
+            &["-r", "@a.rs", "explain"],
+            format!("auggie --session {U2}"),
+        ),
+        (
+            &["--fork", "1111", "--thinking", "high"],
+            format!("auggie --thinking high --session {U2}"),
+        ),
+        (
+            &["--verbose", "--", "-c"],
+            format!("auggie --verbose --session {U2}"),
+        ),
+    ] {
+        assert_eq!(
+            a.resume_argv("auggie", &strings(args), &full).join(" "),
+            want,
+            "{args:?}"
+        );
+    }
+    let empty = Info {
+        empty: true,
+        ..full
+    };
+    assert_eq!(
+        a.resume_argv("auggie", &strings(&["--model", "m", "hi"]), &empty)
+            .join(" "),
+        "auggie --model m"
     );
 }
 
