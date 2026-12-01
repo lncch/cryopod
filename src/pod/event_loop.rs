@@ -211,7 +211,12 @@ impl Loop {
             answer.recv().unwrap_or_else(|_| closing())
         })
         .ok();
-        if let Err(e) = self.start(args) {
+        // Only the first start: a thaw starts from the resume command, which names the session.
+        let first = self
+            .agent
+            .preset_session(args)
+            .unwrap_or_else(|| args.to_vec());
+        if let Err(e) = self.start(&first) {
             eprint!("cryopod: start {}: {e}\r\n", self.set.name);
             // no agent runs, so Go's deferred focusOff fired here too
             if self.set.cfg.wake_on_focus {

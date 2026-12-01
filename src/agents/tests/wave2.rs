@@ -12,12 +12,13 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use super::super::auggie::{folder as auggie_folder, Auggie};
+use super::super::copilot::Copilot;
 use super::super::crush::Crush;
 use super::super::cursor::Cursor;
 use super::super::droid::{folder as droid_folder, Droid};
 use super::super::goose::Goose;
 use super::super::openhands::OpenHands;
-use super::super::{is_uuid, names, new, rivals, Agent, FindError, Info, PodView, Rival};
+use super::super::{is_uuid, names, new, new_uuid, rivals, Agent, FindError, Info, PodView, Rival};
 use super::{now, pod, strings, write};
 use crate::testutil::{env_lock, TempDir};
 
@@ -28,6 +29,34 @@ fn ambiguous(r: &Result<Option<Info>, FindError>) -> bool {
 }
 
 // ---- shared ----
+
+#[test]
+fn new_uuid_is_a_random_v4_uuid() {
+    let (a, b) = (new_uuid().unwrap(), new_uuid().unwrap());
+    assert!(is_uuid(&a) && is_uuid(&b), "{a} {b}");
+    assert_ne!(a, b);
+    assert_eq!(&a[14..15], "4", "{a}");
+    assert!(matches!(&a[19..20], "8" | "9" | "a" | "b"), "{a}");
+}
+
+/// Only copilot presets a session id; every other agent starts with the user's own words.
+#[test]
+fn only_copilot_presets_a_session() {
+    let args: Vec<String> = Vec::new();
+    for n in names() {
+        let a = new(
+            n,
+            Path::new("/nonexistent/bin"),
+            Path::new("/nonexistent/state"),
+        )
+        .unwrap();
+        assert_eq!(
+            a.preset_session(&args).is_some(),
+            n == "copilot",
+            "{n} preset"
+        );
+    }
+}
 
 /// A crush or auggie pod keeps its sessions per project, not per folder: pods in two folders of
 /// one project share a store, so each is the other's rival. A pod run with a flag that moves
@@ -1870,3 +1899,234 @@ fn auggie_resume_argv() {
     );
 }
 
+// ---- copilot ----
+
+fn copilot() -> Copilot {
+    Copilot::new(Path::new(""), Path::new(""))
+}
+
+/// `<home>/session-state/<id>/events.jsonl` with a start event, plus in-use locks for `pids`.
+fn copilot_session(home: &Path, id: &str, pids: &[i32]) {
+    let dir = home.join("session-state").join(id);
+    write(
+        dir.join("events.jsonl"),
+        &format!(
+            "{}\n",
+            json!({"id": "e1", "timestamp": super::rfc3339(now()), "parentId": null, "type": "session.start",
+                   "data": {"sessionId": id, "context": {"cwd": "/w"}}})
+        ),
+    );
+    for p in pids {
+        write(dir.join(format!("inuse.{p}.lock")), "");
+    }
+}
+
+#[test]
+fn copilot_args() {
+    let c = copilot();
+    for args in [
+        &[][..],
+        &["--session-id", U1],
+        &["--resume=11111111-1111-4111-8111-111111111111"],
+        &["-r", U1],
+        &["--resume", "0cb916d", "--yolo"],
+        &["-w", "fix", "--connect", "abc"],
+        &["-r"],
+        &["--continue"],
+        &["-i", "fix the bug"],
+        &["--model", "gpt-5", "--allow-all-tools"],
+        &["-C", "/x"],
+    ] {
+        assert!(c.interactive(&strings(args)), "{args:?}");
+    }
+    for args in [
+        &["-p", "hi"][..],
+        &["--prompt=hi"],
+        // copilot takes no bare prompt: an unquoted one is an error
+        &["fix the bug"],
+        &["login"],
+        &["mcp", "list"],
+        &["help", "sessions"],
+        &["--acp"],
+        &["--headless"],
+        &["-v"],
+        &["--help"],
+    ] {
+        assert!(!c.interactive(&strings(args)), "{args:?}");
+    }
+    for (args, want) in [
+        (&["--session-id", U1][..], Some(U1)),
+        (
+            &["--session-id=11111111-1111-4111-8111-111111111111"],
+            Some(U1),
+        ),
+        (&["--new-session-id", U1], Some(U1)),
+        (&["--resume=11111111-1111-4111-8111-111111111111"], Some(U1)),
+        (&["-r", U1], Some(U1)),
+        // a prefix or a name picks a session by lookup
+        (&["--resume=0cb916d"], None),
+        (&["--resume", "my chat"], None),
+        (&["-r"], None),
+        (&["--continue"], None),
+        // --continue wins over --session-id; --resume makes copilot skip it
+        (&["--session-id", U1, "--continue"], None),
+        (&["--session-id", U1, "--resume"], None),
+        (&["--session-id", U1, "--session-id", U2], None),
+        (&["--", "--session-id", U1], None),
+    ] {
+        assert_eq!(c.recorded_id(&strings(args)).as_deref(), want, "{args:?}");
+    }
+    for (args, want) in [
+        (&["-r"][..], true),
+        (&["--resume"], true),
+        (&["--resume=0cb916d"], true),
+        (&["--continue"], true),
+        (&["--session-id", U1, "--continue"], true),
+        (&["--session-id", "not-a-uuid"], true),
+        (&["--session-id", U1, "--session-id", U2], true),
+        (&["--session-id", U1], false),
+        (&["-r", U1], false),
+        (&["--model", "m"], false),
+        (&[], false),
+    ] {
+        assert_eq!(c.resumes_unnamed(&strings(args)), want, "{args:?}");
+    }
+}
+
+/// The pod's first start names the new session; a user who named or resumed one keeps theirs.
+#[test]
+fn copilot_presets_the_session_id_only_for_a_new_session() {
+    let c = copilot();
+    for args in [&[][..], &["--model", "gpt-5"], &["-i", "fix it"]] {
+        let got = c.preset_session(&strings(args)).unwrap();
+        let (head, tail) = got.split_at(args.len());
+        assert_eq!(head, strings(args), "{args:?}");
+        assert_eq!(tail[0], "--session-id", "{got:?}");
+        assert!(is_uuid(&tail[1]) && tail.len() == 2, "{got:?}");
+        // the preset args record that id
+        assert_eq!(c.recorded_id(&got).as_deref(), Some(tail[1].as_str()));
+    }
+    // two pods never share a preset id
+    assert_ne!(c.preset_session(&[]), c.preset_session(&[]));
+    for args in [
+        &["--session-id", U1][..],
+        &["--new-session-id", U1],
+        &["--resume", U1],
+        &["--resume=0cb916d"],
+        &["-r"],
+        &["--continue"],
+        &["-p", "hi"],
+        // copilot reads no --session-id for these
+        &["--cloud"],
+        &["--connect"],
+        &["--ahp"],
+    ] {
+        assert_eq!(c.preset_session(&strings(args)), None, "{args:?}");
+    }
+}
+
+#[test]
+fn copilot_finds_its_recorded_session() {
+    let c = copilot();
+    let home = TempDir::new();
+    let h = home.path();
+    let mut p = pod(Some(h));
+    p.child = 4242;
+    p.recorded = Some(U1.into());
+    // no in-use lock of the pod's process on the session yet: nothing proves it holds it
+    assert!(c.find(&p).unwrap().is_none());
+    copilot_session(h, U1, &[99]);
+    assert!(c.find(&p).unwrap().is_none(), "another process's lock");
+    copilot_session(h, U1, &[4242]);
+    copilot_session(h, U2, &[99]);
+    let got = c.find(&p).unwrap().unwrap();
+    assert_eq!(got.sid, U1);
+    assert!(
+        !got.empty && !got.busy_known && got.active.is_some(),
+        "{got:?}"
+    );
+    // --config-dir moves the store
+    let cfg = TempDir::new();
+    copilot_session(cfg.path(), U1, &[4242]);
+    let mut q = p;
+    q.home = None;
+    q.args = strings(&["--config-dir", &cfg.path().to_string_lossy()]);
+    assert_eq!(c.find(&q).unwrap().unwrap().sid, U1);
+}
+
+#[test]
+fn copilot_refuses_to_guess() {
+    let c = copilot();
+    let home = TempDir::new();
+    let h = home.path();
+    // no recorded id (the pod resumed by name or position): refuse or nothing
+    assert!(c.find(&pod(Some(h))).unwrap().is_none());
+    let mut p = pod(Some(h));
+    p.unknown_resume = true;
+    assert!(ambiguous(&c.find(&p)));
+    // this pod's process holds another session too (/new, /resume, /fork): refuse
+    copilot_session(h, U1, &[4242]);
+    copilot_session(h, U2, &[7]);
+    let mut p = pod(Some(h));
+    p.child = 1;
+    p.child_tree = vec![7];
+    p.recorded = Some(U1.into());
+    assert!(ambiguous(&c.find(&p)));
+    // a worktree start runs elsewhere; a cloud, remote or AHP session is not in the local
+    // store; a `~` config dir the shell did not expand: nothing
+    for args in [
+        &["-w"][..],
+        &["--cloud"],
+        &["--connect"],
+        &["--ahp"],
+        &["--config-dir=~/cp"],
+    ] {
+        let mut p = pod(Some(h));
+        p.child = 4242;
+        p.recorded = Some(U1.into());
+        p.args = strings(args);
+        assert!(c.find(&p).unwrap().is_none(), "{args:?}");
+    }
+}
+
+#[test]
+fn copilot_resume_argv() {
+    let c = copilot();
+    let full = Info {
+        sid: U2.into(),
+        ..Info::default()
+    };
+    for (args, want) in [
+        (&[][..], format!("copilot --session-id {U2}")),
+        (
+            &["--session-id", U1, "--model", "gpt-5"],
+            format!("copilot --model gpt-5 --session-id {U2}"),
+        ),
+        (
+            &["-i", "fix the bug", "--allow-all-tools"],
+            format!("copilot --allow-all-tools --session-id {U2}"),
+        ),
+        (
+            &["--resume=0cb916d", "--add-dir", "/d"],
+            format!("copilot --add-dir /d --session-id {U2}"),
+        ),
+        (
+            &["-r", U1, "-C", "/x"],
+            format!("copilot -C /x --session-id {U2}"),
+        ),
+        (
+            &["--continue", "--new-session-id", U1],
+            format!("copilot --session-id {U2}"),
+        ),
+        (
+            &["--yolo", "--", "-r"],
+            format!("copilot --yolo --session-id {U2}"),
+        ),
+    ] {
+        assert_eq!(
+            c.resume_argv("copilot", &strings(args), &full).join(" "),
+            want,
+            "{args:?}"
+        );
+    }
+}

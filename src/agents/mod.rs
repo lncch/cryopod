@@ -5,6 +5,7 @@
 mod auggie;
 mod claude;
 mod codex;
+mod copilot;
 mod crush;
 mod cursor;
 mod droid;
@@ -23,6 +24,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fmt;
+use std::fmt::Write as _;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -211,13 +213,19 @@ pub(crate) trait Agent: Send + Sync {
         false
     }
 
+    /// The args for the pod's first start when the adapter names the new session itself (so
+    /// its id is known exactly); `None` keeps the user's args. Never used on a thaw.
+    fn preset_session(&self, _args: &[String]) -> Option<Vec<String>> {
+        None
+    }
+
     /// `Ok(None)`: nothing found (no store, no binary, no match).
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError>;
 
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String>;
 }
 
-pub(crate) fn names() -> [&'static str; 15] {
+pub(crate) fn names() -> [&'static str; 16] {
     [
         "claude",
         "codex",
@@ -229,6 +237,7 @@ pub(crate) fn names() -> [&'static str; 15] {
         "kimi",
         "hermes",
         "crush",
+        "copilot",
         "cursor-agent",
         "goose",
         "droid",
@@ -250,6 +259,7 @@ pub(crate) fn new(name: &str, bin: &Path, state_dir: &Path) -> Option<Box<dyn Ag
         "kimi" => Box::new(kimi::Kimi::new(bin, state_dir)),
         "hermes" => Box::new(hermes::Hermes::new(bin, state_dir)),
         "crush" => Box::new(crush::Crush::new(bin, state_dir)),
+        "copilot" => Box::new(copilot::Copilot::new(bin, state_dir)),
         "cursor-agent" => Box::new(cursor::Cursor::new(bin, state_dir)),
         "goose" => Box::new(goose::Goose::new(bin, state_dir)),
         "droid" => Box::new(droid::Droid::new(bin, state_dir)),
@@ -479,6 +489,26 @@ fn is_uuid(s: &str) -> bool {
                 b.is_ascii_hexdigit()
             }
         })
+}
+
+/// A random (version 4) UUID from the OS; `None` when `/dev/urandom` cannot be read.
+fn new_uuid() -> Option<String> {
+    let mut b = [0u8; 16];
+    io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").ok()?, &mut b).ok()?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex = b.iter().fold(String::new(), |mut s, x| {
+        let _ = write!(s, "{x:02x}");
+        s
+    });
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
 }
 
 /// The words before `--`; everything after it is a prompt.

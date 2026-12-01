@@ -77,6 +77,18 @@ func main() {
 	os.MkdirAll(filepath.Join(home, "projects", "p"), 0o700)
 	sess, _ := json.Marshal(map[string]any{"pid": pid, "sessionId": sid, "name": "fake chat", "status": status})
 	os.WriteFile(filepath.Join(home, "sessions", fmt.Sprint(pid)+".json"), sess, 0o600)
+	// As copilot: hold the in-use lock of the session --session-id names, as copilot does.
+	if filepath.Base(os.Args[0]) == "copilot" {
+		if i := slices.Index(args, "--session-id"); i >= 0 && i+1 < len(args) {
+			dir := os.Getenv("COPILOT_HOME")
+			if dir == "" {
+				dir = filepath.Join(os.Getenv("HOME"), ".copilot")
+			}
+			dir = filepath.Join(dir, "session-state", args[i+1])
+			os.MkdirAll(dir, 0o700)
+			os.WriteFile(filepath.Join(dir, fmt.Sprintf("inuse.%d.lock", pid)), nil, 0o600)
+		}
+	}
 	tr, _ := json.Marshal(map[string]any{"argv": args})
 	if f, err := os.OpenFile(filepath.Join(home, "projects", "p", sid+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		f.Write(append(tr, '\n'))

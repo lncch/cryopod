@@ -37,7 +37,8 @@ fn copy_exe(src: &Path, dst: &Path) {
     fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
-/// Builds the Go fake agent once, as `<tmp>/fakebin/claude`, plus a `notanagent` link to it.
+/// Builds the Go fake agent once, as `<tmp>/fakebin/claude`, plus `notanagent` and `copilot`
+/// links to it.
 fn fakebin() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -55,9 +56,11 @@ fn fakebin() -> &'static Path {
             "go build: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let link = dir.join("notanagent");
-        let _ = fs::remove_file(&link);
-        symlink(dir.join("claude"), &link).expect("link notanagent");
+        for name in ["notanagent", "copilot"] {
+            let link = dir.join(name);
+            let _ = fs::remove_file(&link);
+            symlink(dir.join("claude"), &link).expect("link the fake agent");
+        }
         dir
     })
 }
@@ -953,6 +956,70 @@ fn a_slow_check_does_not_block_typing() {
         let out = check.join().unwrap();
         assert!(out.contains(&id), "check: {out}");
     });
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// The argv of agent start `n` (0-based) in the fake log.
+fn start_argv(s: &Scratch, n: usize) -> Vec<String> {
+    let log = fs::read_to_string(s.log()).unwrap_or_default();
+    let line = log
+        .lines()
+        .filter(|l| l.contains(r#""argv":"#))
+        .nth(n)
+        .unwrap_or_else(|| panic!("no start {n} in {log}"));
+    let v: serde_json::Value = serde_json::from_str(line).expect("a log line is JSON");
+    serde_json::from_value(v["argv"].clone()).expect("argv is a list of strings")
+}
+
+/// Copilot's first start in a pod names a new session (`--session-id <uuid>`), which the pod
+/// file records; the thaw resumes that same id and adds no second one.
+#[test]
+fn copilot_pod_presets_its_session_id_once() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut child = pty.spawn(s.cmd(&["run", "copilot", "--model", "gpt-5"]));
+    pty.wait_for("READY");
+    let first = start_argv(&s, 0);
+    assert_eq!(first.len(), 4, "{first:?}");
+    assert_eq!(
+        &first[..3],
+        ["--model", "gpt-5", "--session-id"],
+        "{first:?}"
+    );
+    let uuid = first[3].clone();
+    assert_eq!(uuid.len(), 36, "{first:?}");
+    let id = pid_of(&child).to_string();
+    let pod: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(s.dir.join("state/pods").join(format!("{id}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pod["args"], serde_json::json!(first), "{pod}");
+
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "freeze: {out}");
+    pty.wait_for("Press any key to thaw");
+    let out = cli(&s, &["thaw", &id]);
+    assert!(out.contains("thawed"), "thaw: {out}");
+    wait_starts(&s, 2);
+    assert_eq!(
+        start_argv(&s, 1),
+        ["--model", "gpt-5", "--session-id", uuid.as_str()],
+        "the thaw resumes the preset id"
+    );
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// A user who names the session keeps their own args: no preset id.
+#[test]
+fn copilot_pod_keeps_a_named_session() {
+    const SID: &str = "11111111-1111-4111-8111-111111111111";
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut child = pty.spawn(s.cmd(&["run", "copilot", "--session-id", SID]));
+    pty.wait_for("READY");
+    assert_eq!(start_argv(&s, 0), ["--session-id", SID]);
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
