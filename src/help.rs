@@ -64,6 +64,8 @@ const SPACE: [char; 6] = [' ', '\t', '\r', '\n', '\x0b', '\x0c'];
 pub(crate) fn parse(text: &str, prog: &str) -> Help {
     let mut h = Help::default();
     let mut in_cmds = false;
+    // switches from the last flag line, which a wrapped line's type tag may make value flags
+    let mut wrapped: Vec<String> = Vec::new();
     for line in text.split('\n') {
         let s = line.trim();
         if s.is_empty() {
@@ -78,10 +80,18 @@ pub(crate) fn parse(text: &str, prog: &str) -> Help {
         }
         let indent = line.len() - line.trim_start_matches(SPACE).len();
         if indent > 6 {
-            continue; // a wrapped description line, not a flag or a command
+            // a wrapped description line, not a flag or a command; yargs may end it with the
+            // type tag of the switch above
+            if let Some(kind) = tag_kind(s) {
+                for name in wrapped.drain(..) {
+                    h.flags.insert(name, kind);
+                }
+            }
+            continue;
         }
+        wrapped.clear();
         if s.starts_with('-') {
-            add_flags(s, &mut h.flags);
+            wrapped = add_flags(s, &mut h.flags);
         } else if in_cmds && indent > 0 {
             add_cmds(s, prog, &mut h.cmds);
         }
@@ -111,7 +121,23 @@ fn is_heading(s: &str) -> bool {
             == Some(&b':')
 }
 
-fn add_flags(s: &str, flags: &mut HashMap<String, Kind>) {
+/// The kind a yargs type tag (`[string]`, `[array]`, ...) gives; `None` without one.
+fn tag_kind(s: &str) -> Option<Kind> {
+    if s.contains("[array]") {
+        Some(Kind::Many)
+    } else if ["[string", "[number", "[choices"]
+        .iter()
+        .any(|t| s.contains(t))
+        && !s.contains("[boolean]")
+    {
+        Some(Kind::Value)
+    } else {
+        None
+    }
+}
+
+/// Adds the flags on line `s`; returns the names it added as switches.
+fn add_flags(s: &str, flags: &mut HashMap<String, Kind>) -> Vec<String> {
     // The head is the flag names and their placeholders; the tail starts at the first gap.
     let gap = s.as_bytes().windows(2).position(|w| {
         w.iter()
@@ -131,20 +157,19 @@ fn add_flags(s: &str, flags: &mut HashMap<String, Kind>) {
         }
     } else if head.contains('[') {
         Kind::Optional
-    } else if tail.contains("[array]") {
-        Kind::Many
-    } else if ["[string", "[number", "[choices"]
-        .iter()
-        .any(|t| tail.contains(t))
-        && !tail.contains("[boolean]")
-    {
-        Kind::Value
     } else {
-        Kind::Bool
+        tag_kind(tail).unwrap_or(Kind::Bool)
     };
+    let mut switches = Vec::new();
     for name in flag_names(names) {
-        flags.entry(name.to_owned()).or_insert(kind);
+        if !flags.contains_key(name) {
+            flags.insert(name.to_owned(), kind);
+            if kind == Kind::Bool && !tail.contains("[boolean]") {
+                switches.push(name.to_owned());
+            }
+        }
     }
+    switches
 }
 
 /// Every match of `(?:^|[^\w-])(--?[A-Za-z0-9][\w-]*)`, without the regex crate. A flag is a
@@ -278,23 +303,51 @@ pub(crate) fn clean(
             continue;
         }
         let name = flag_name(a);
+        // `-rlatest`, `-yc`: an attached value or bundled switches; one holding a dropped
+        // letter goes as a whole
+        if !flags.contains_key(name) && !name.starts_with("--") && name.len() > 2 {
+            if !cluster(name, flags)
+                .iter()
+                .any(|n| drop.contains(n.as_str()))
+            {
+                out.push(a.clone());
+            }
+            continue;
+        }
+        let dropped = drop.contains(name);
         let mut take = vec![a.clone()];
         if !a.contains('=') {
             match flags.get(name) {
+                // a dropped flag given no value must not take the next flag with it
+                Some(Kind::Value | Kind::Optional) if dropped => {
+                    it.next_if(|v| !v.starts_with('-'));
+                }
                 Some(Kind::Value) => take.extend(it.next().cloned()),
                 Some(Kind::Many) => {
                     while let Some(v) = it.next_if(|v| !v.starts_with('-')) {
                         take.push(v.clone());
                     }
                 }
-                Some(Kind::Optional) if drop.contains(name) => {
-                    it.next_if(|v| !v.starts_with('-'));
-                }
                 _ => {}
             }
         }
-        if !drop.contains(name) {
+        if !dropped {
             out.extend(take);
+        }
+    }
+    out
+}
+
+/// The short flags in a cluster like `-yc` (`-y`, `-c`) or `-mopus` (`-m` and its attached
+/// value): each letter is a flag until one that takes a value.
+pub(crate) fn cluster(name: &str, flags: &HashMap<String, Kind>) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in name.chars().skip(1) {
+        let short = format!("-{c}");
+        let takes_value = flags.get(&short).is_some_and(|k| *k != Kind::Bool);
+        out.push(short);
+        if takes_value {
+            break;
         }
     }
     out
@@ -678,6 +731,50 @@ Options:
         assert_eq!(f["-r"], Kind::Optional);
         assert_eq!(f["--resume"], Kind::Optional);
         assert_eq!(f["-m"], Kind::Value);
+    }
+
+    /// yargs wraps a long description and puts the type tag on the continuation line.
+    #[test]
+    fn yargs_type_tag_on_a_wrapped_line() {
+        let text = "Options:
+  -i, --prompt-interactive    Execute the provided prompt and continue in
+                              interactive mode                        [string]
+  -d, --debug                 Run in debug mode
+                              with more logs                         [boolean]
+      --dirs                  Extra folders to include in the
+                              workspace                                [array]
+  -y, --yolo                  Approve everything                     [boolean]
+";
+        let f = flags(text, "qwen");
+        assert_eq!(
+            (f["-i"], f["--prompt-interactive"]),
+            (Kind::Value, Kind::Value)
+        );
+        assert_eq!(
+            (f["-d"], f["--dirs"], f["-y"]),
+            (Kind::Bool, Kind::Many, Kind::Bool)
+        );
+    }
+
+    /// A dropped value flag given no value (`--resume -m x`) must not take the next flag with
+    /// it; an attached or bundled short flag holding a dropped letter goes as a whole.
+    #[test]
+    fn clean_drops_flags_without_eating_the_next_one() {
+        let mut f = HashMap::new();
+        for (n, k) in [
+            ("-r", Kind::Value),
+            ("--resume", Kind::Value),
+            ("-m", Kind::Value),
+            ("-y", Kind::Bool),
+            ("-c", Kind::Bool),
+        ] {
+            f.insert(n.to_owned(), k);
+        }
+        let drop: HashSet<&str> = HashSet::from(["-r", "--resume", "-c"]);
+        let got = |a: &[&str]| clean(&strs(a), &f, &drop, Positionals::Drop);
+        assert_eq!(got(&["--resume", "-m", "x"]), ["-m", "x"]);
+        assert_eq!(got(&["-r", "id", "-m", "x"]), ["-m", "x"]);
+        assert_eq!(got(&["-rlatest", "-yc", "-mopus", "-y"]), ["-mopus", "-y"]);
     }
 
     #[test]
