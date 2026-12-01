@@ -1,11 +1,13 @@
 //! Platform calls: PTY, termios, window size, exec. Every `unsafe` block in the crate lives here.
 
-use std::io;
+use std::io::{self, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 
 use nix::fcntl::{fcntl, FcntlArg, FdFlag};
 use nix::sys::termios::{self, ControlFlags, InputFlags, LocalFlags, OutputFlags, SetArg, Termios};
@@ -170,19 +172,52 @@ fn restore(saved: Option<(OwnedFd, Termios)>) {
     }
 }
 
+/// How long the panic hook waits for [`SAVED`]'s lock: another thread holds it only for a
+/// `tcsetattr`, which takes microseconds.
+const PANIC_LOCK_WAIT: Duration = Duration::from_millis(500);
+
 /// Installs a panic hook that restores the terminal saved by [`RawMode::enable`] before the
 /// default hook prints the message and the process aborts.
 pub(crate) fn restore_on_panic() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // try_lock: a panic while this thread holds the lock must not deadlock the hook.
-        match SAVED.try_lock() {
-            Ok(mut saved) => restore(saved.take()),
-            Err(TryLockError::Poisoned(p)) => restore(p.into_inner().take()),
-            Err(TryLockError::WouldBlock) => {}
+        // try_lock in a bounded retry: another thread may hold the lock for a moment, and a
+        // panic while this thread holds it must not deadlock the hook.
+        let deadline = Instant::now() + PANIC_LOCK_WAIT;
+        loop {
+            match SAVED.try_lock() {
+                Ok(mut saved) => break restore(saved.take()),
+                Err(TryLockError::Poisoned(p)) => break restore(p.into_inner().take()),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "cryopod: could not restore the terminal; run `stty sane`"
+                    );
+                    break;
+                }
+            }
         }
         default(info);
     }));
+}
+
+/// The local time zone's offset from UTC, in seconds, at `unix` seconds since the epoch.
+pub(crate) fn utc_offset(unix: i64) -> io::Result<i32> {
+    let t = libc::time_t::try_from(unix).map_err(io::Error::other)?;
+    let mut tm = MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: localtime_r is the thread-safe form: it reads `t` and writes one `tm` through the
+    // second pointer, both live locals; it keeps no pointer to either after it returns.
+    let r = unsafe { libc::localtime_r(&raw const t, tm.as_mut_ptr()) };
+    if r.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the memory was zeroed (a valid `tm`: integers and a null zone pointer), and
+    // localtime_r succeeded, so it filled every field.
+    let tm = unsafe { tm.assume_init() };
+    i32::try_from(tm.tm_gmtoff).map_err(io::Error::other)
 }
 
 /// Replaces this process with `path`, which sees `argv0` as its name, `args` as its arguments

@@ -1,0 +1,180 @@
+//! The command line: dispatch, `run` with its pass-through rules, `list`, `freeze`, `thaw` and
+//! `version`.
+
+mod freeze;
+mod list;
+mod run;
+
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::state::Pod;
+
+/// The version from Cargo.toml.
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The pod re-executes cryopod with argv[0] set to the agent's name (herdr finds agents by
+/// process name); these tell the second exec it is the pod and which agent to run.
+const POD_ENV: &str = "CRYOPOD_POD";
+const AGENT_ENV: &str = "CRYOPOD_AGENT";
+
+const USAGE: &str = "usage:
+  cryopod run <agent> [args]        start an agent in a pod
+  cryopod list [--json]             pods: id, agent, state, memory, idle, title, why awake
+  cryopod freeze <id>... | --idle 3h [--dry-run] [--force] [--min-idle 20m]
+  cryopod thaw <id>... | --all
+  cryopod adopt [--dry-run] [--include-unverified]
+  cryopod alias [--fish]            print aliases for agents found on PATH
+  cryopod setup [--yes]             add the alias block to your shell file
+  cryopod uninstall                 remove that block
+  cryopod version";
+
+/// Runs one command and returns the exit code.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the plan fixes this signature: main hands over its arguments"
+)]
+pub(crate) fn main(args: Vec<String>) -> i32 {
+    if env::var(POD_ENV).is_ok_and(|v| v == "1") && env::var(AGENT_ENV).is_ok_and(|v| !v.is_empty())
+    {
+        return run::pod_main(&args);
+    }
+    let Some((cmd, rest)) = args.split_first() else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    match cmd.as_str() {
+        "run" => run::run(rest),
+        "list" | "ls" => list::list(rest),
+        "freeze" => freeze::freeze(rest),
+        "thaw" => freeze::thaw(rest),
+        "version" | "--version" | "-V" => {
+            // A closed stdout is not worth a panic (and an abort) here.
+            let _ = writeln!(io::stdout(), "cryopod {VERSION}");
+            0
+        }
+        "help" | "-h" | "--help" => {
+            let _ = writeln!(io::stdout(), "{USAGE}");
+            0
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            2
+        }
+    }
+}
+
+/// Prints `s` to stdout; a closed stdout is ignored rather than a panic.
+fn out(s: &str) {
+    let _ = io::stdout().write_all(s.as_bytes());
+}
+
+fn base_name(name: &str) -> &str {
+    Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(name)
+}
+
+/// The pod's title, else its folder's name.
+fn title_or_folder(p: &Pod) -> String {
+    if p.title.is_empty() {
+        base_name(&p.cwd).to_owned()
+    } else {
+        p.title.clone()
+    }
+}
+
+/// The first `n` characters of `s` (Go: `string([]rune(s)[:n])`).
+fn first_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Reads 90m, 3h, 1d, 30s; a bare number is minutes (as in v0.1).
+fn parse_duration(s: &str) -> Result<Duration, String> {
+    let bad = || format!("bad duration: {s} (try 90m, 3h or 1d)");
+    let text = s.trim().to_lowercase();
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let (num, rest) = text.split_at(end);
+    // Go's regex: digits, then optionally a dot and more digits.
+    let well_formed = match num.split_once('.') {
+        Some((whole, frac)) => !whole.is_empty() && !frac.is_empty() && !frac.contains('.'),
+        None => !num.is_empty(),
+    };
+    if !well_formed || !num.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let unit = match rest.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']) {
+        "s" => 1.0,
+        "m" | "" => 60.0,
+        "h" => 3600.0,
+        "d" => 86400.0,
+        _ => return Err(bad()),
+    };
+    let count: f64 = num.parse().map_err(|_| bad())?;
+    Ok(Duration::try_from_secs_f64(count * unit).unwrap_or(Duration::MAX))
+}
+
+/// Finds `name` like Go's `exec.LookPath`: a name with a slash is used as is; otherwise the
+/// first executable in `PATH` wins, and a match in a relative `PATH` entry is refused.
+pub(crate) fn look_path(name: &str) -> Option<PathBuf> {
+    if name.contains('/') {
+        return is_executable(Path::new(name)).then(|| PathBuf::from(name));
+    }
+    let path = env::var_os("PATH")?;
+    let found = env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|p| is_executable(p))?;
+    found.is_absolute().then_some(found)
+}
+
+fn is_executable(p: &Path) -> bool {
+    fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_name_strips_dirs() {
+        assert_eq!(base_name("/usr/local/bin/claude"), "claude");
+        assert_eq!(base_name("./claude"), "claude");
+        assert_eq!(base_name("claude"), "claude");
+    }
+
+    #[test]
+    fn parse_duration_units() {
+        let s = Duration::from_secs;
+        for (text, want) in [
+            ("30s", s(30)),
+            ("90m", s(5400)),
+            ("90", s(5400)),
+            ("3h", s(10_800)),
+            ("1d", s(86_400)),
+            (" 1.5 H ", s(5400)),
+            ("2 m", s(120)),
+        ] {
+            assert_eq!(parse_duration(text), Ok(want), "{text:?}");
+        }
+        for text in ["", "h", "3w", ".5h", "5.h", "1.2.3m", "-1h", "3hh"] {
+            assert_eq!(
+                parse_duration(text),
+                Err(format!("bad duration: {text} (try 90m, 3h or 1d)")),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_chars_counts_characters_not_bytes() {
+        assert_eq!(first_chars("حنش dev", 3), "حنش");
+        assert_eq!(first_chars("ab", 5), "ab");
+    }
+}

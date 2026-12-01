@@ -70,7 +70,12 @@ impl Scratch {
 
     /// `cryopod <args>` with a clean environment: the fake agent first on PATH.
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(BIN);
+        self.cmd_of(Path::new(BIN), args)
+    }
+
+    /// Like [`Scratch::cmd`], running the cryopod binary at `bin`.
+    fn cmd_of(&self, bin: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(bin);
         cmd.args(args)
             .env_clear()
             .env("PATH", format!("{}:/usr/bin:/bin", fakebin().display()))
@@ -458,15 +463,22 @@ fn pod_forwards_sigterm_and_exits_143() {
     assert!(is_cooked(&pty.termios()));
 }
 
+/// Review Focus 2: a panic inside the pod's event loop (forced by a test-only env hook on the
+/// first key) aborts, and the panic hook puts the terminal back: `stty -a` shows icanon and echo.
 #[test]
-fn panic_restores_terminal() {
+fn panic_in_the_loop_restores_terminal() {
     let s = Scratch::new();
     let pty = Pty::new();
     let before = pty.termios();
     let mut cmd = s.cmd(&["run", "claude"]);
     cmd.env("CRYOPOD_TEST_PANIC", "1");
     let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let agent = logged(&s.first_log_line(), "pid");
+    assert!(!is_cooked(&pty.termios()), "the pod holds the terminal raw");
+    pty.master.try_clone().unwrap().write_all(b"k").unwrap();
     let status = wait_exit(&mut child);
+    let _ = kill(Pid::from_raw(agent), Signal::SIGKILL);
     assert_eq!(
         status.signal(),
         Some(nix::libc::SIGABRT),
@@ -474,4 +486,173 @@ fn panic_restores_terminal() {
     );
     pty.wait_for("CRYOPOD_TEST_PANIC is set");
     assert_restored(&pty.termios(), &before);
+    let stty = Command::new("stty")
+        .arg("-a")
+        .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+        .output()
+        .expect("run stty");
+    let text = String::from_utf8_lossy(&stty.stdout);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    assert!(
+        words.contains(&"icanon") && words.contains(&"echo"),
+        "stty -a after the panic: {text}"
+    );
+}
+
+/// SIGINT and SIGQUIT sent to the pod are ignored: the pod and the agent live on, the terminal
+/// stays raw and keys still reach the agent.
+#[test]
+fn sigint_and_sigquit_leave_pod_agent_and_raw_mode() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let (mut child, agent) = start_pod(&s, &pty, &[]);
+    for sig in [Signal::SIGINT, Signal::SIGQUIT] {
+        kill(Pid::from_raw(pid_of(&child)), sig).unwrap();
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "the pod exited");
+    assert!(kill(Pid::from_raw(agent), None).is_ok(), "the agent died");
+    assert!(!is_cooked(&pty.termios()), "the terminal left raw mode");
+    pty.master
+        .try_clone()
+        .unwrap()
+        .write_all(b"still-here")
+        .unwrap();
+    pty.wait_for("still-here");
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// `cryopod <args>` run to completion with the scratch environment; returns stdout.
+fn cli(s: &Scratch, args: &[&str]) -> String {
+    let out = s
+        .cmd(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run cryopod");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The number of agent starts in the fake log.
+fn starts(s: &Scratch) -> usize {
+    fs::read_to_string(s.log())
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains(r#""argv":"#))
+        .count()
+}
+
+fn wait_starts(s: &Scratch, n: usize) {
+    let deadline = Instant::now() + WAIT;
+    while starts(s) < n {
+        assert!(Instant::now() < deadline, "only {} agent starts", starts(s));
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The frozen screen from the reset sequence through its last 3 spaces, masked like
+/// tests/golden/README.md rule 1 (the time and the memory figure).
+fn frozen_screen(out: &str) -> String {
+    const TAIL: &str = "(q: stay closed)\r\n\r\n   ";
+    let i = out
+        .rfind("\x1b[?1049l\x1b[?25h")
+        .expect("no reset sequence");
+    let j = out.rfind(TAIL).expect("no frozen screen tail");
+    let mut s = out[i..j + TAIL.len()].to_owned();
+    let at = s.find("Frozen at ").expect("no time line") + "Frozen at ".len();
+    let when: Vec<char> = s[at..].chars().take(9).collect();
+    assert!(
+        when[0].is_ascii_uppercase()
+            && when[1..3].iter().all(char::is_ascii_lowercase)
+            && when[3] == ' '
+            && when[4..6].iter().all(char::is_ascii_digit)
+            && when[6] == ':'
+            && when[7..9].iter().all(char::is_ascii_digit),
+        "time shape: {when:?}"
+    );
+    s.replace_range(at..at + 9, "<DAY HH:MM>");
+    let mb = s.find("about ").expect("no memory figure") + "about ".len();
+    let digits = s[mb..].chars().take_while(char::is_ascii_digit).count();
+    assert!(digits > 0 && s[mb + digits..].starts_with(" MB"), "{s:?}");
+    s.replace_range(mb..mb + digits, "<N>");
+    s
+}
+
+/// Review Focus 3: a non-ASCII session title round-trips through the pod file, draws the frozen
+/// screen exactly like the golden (title swapped), and keeps `list` columns aligned.
+#[test]
+fn arabic_title_round_trips_draws_and_aligns() {
+    const TITLE: &str = "حنش dev";
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut child = pty.spawn(s.cmd(&["run", "claude", "-n", TITLE]));
+    pty.wait_for("READY");
+    let agent = logged(&s.first_log_line(), "pid");
+    // The fake agent always names its session "fake chat"; rename it as `claude -n` would.
+    let sess = s.dir.join("claude/sessions").join(format!("{agent}.json"));
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&sess).unwrap()).unwrap();
+    v["name"] = TITLE.into();
+    fs::write(&sess, serde_json::to_vec(&v).unwrap()).unwrap();
+
+    let id = pid_of(&child).to_string();
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "freeze: {out}");
+    assert!(
+        out.contains(&format!("({TITLE})")),
+        "freeze names the title: {out}"
+    );
+    pty.wait_for("(q: stay closed)\r\n\r\n   ");
+    let golden = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/frozen_screen.bin"),
+    )
+    .unwrap()
+    .replace("fake chat", TITLE);
+    assert_eq!(frozen_screen(&pty.output()), golden);
+
+    let raw = fs::read_to_string(s.dir.join(format!("state/pods/{id}.json"))).unwrap();
+    assert!(!raw.contains("\\u"), "pod file escapes non-ASCII: {raw}");
+    let pod: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(pod["title"], TITLE, "{raw}");
+    assert_eq!(pod["args"], serde_json::json!(["-n", TITLE]), "{raw}");
+    let listed: serde_json::Value = serde_json::from_str(&cli(&s, &["list", "--json"])).unwrap();
+    assert_eq!(listed[0]["title"], TITLE);
+
+    let list = cli(&s, &["list"]);
+    let mut lines = list.lines();
+    let header = lines.next().unwrap();
+    let row = lines.next().unwrap();
+    let col = |line: &str, needle: &str| line[..line.find(needle).unwrap()].chars().count();
+    assert!(row.ends_with(&format!("  {TITLE}")), "{list}");
+    assert_eq!(col(row, TITLE), col(header, "TITLE"), "{list}");
+    assert_eq!(col(row, "frozen"), col(header, "STATE"), "{list}");
+
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// Review Focus 4: `brew upgrade` deletes the running binary. A pod started from a copy that is
+/// then deleted still freezes and thaws: thaw starts only the agent.
+#[test]
+fn freeze_and_thaw_after_the_binary_is_deleted() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let copy = s.dir.join("cp/cryopod");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::copy(BIN, &copy).unwrap();
+    let mut child = pty.spawn(s.cmd_of(&copy, &["run", "claude"]));
+    pty.wait_for("READY");
+    fs::remove_file(&copy).unwrap();
+
+    let id = pid_of(&child).to_string();
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "freeze: {out}");
+    pty.wait_for("Press any key to thaw");
+    let out = cli(&s, &["thaw", &id]);
+    assert!(out.contains("thawed"), "thaw: {out}");
+    wait_starts(&s, 2);
+    let second = fs::read_to_string(s.log()).unwrap();
+    assert!(second.contains(r#""argv":["--resume","#), "{second}");
+
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
 }

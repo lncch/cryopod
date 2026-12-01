@@ -1,8 +1,6 @@
 //! One JSON file per pod and a control socket per pod. The file and socket formats are the
 //! v0.2.1 (Go) ones: running Go pods and Rust binaries must keep working together.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "callers arrive in later tasks"))]
-
 mod control;
 mod gotime;
 #[cfg(test)]
@@ -87,6 +85,10 @@ pub(crate) fn state_dir() -> PathBuf {
     state_dir_with(&|k| env::var_os(k))
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Go's state API; only tests call it")
+)]
 pub(crate) fn pods_dir() -> PathBuf {
     state_dir().join("pods")
 }
@@ -248,6 +250,10 @@ pub(crate) fn save(p: &Pod) -> io::Result<()> {
     Store::from_env().save(p)
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Go's state API; only tests call it")
+)]
 pub(crate) fn load(id: i32) -> io::Result<Pod> {
     Store::from_env().load(id)
 }

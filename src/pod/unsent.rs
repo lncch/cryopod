@@ -2,9 +2,6 @@
 //!
 //! A byte state machine over raw stdin chunks. A split sequence parses like a whole one.
 
-// Callers (the pod loop, freeze) arrive in later tasks; drop this then.
-#![cfg_attr(not(test), expect(dead_code, reason = "callers arrive in later tasks"))]
-
 /// Bounds the recorded line so a huge paste cannot grow memory.
 const MAX_LINE: usize = 256;
 /// Bytes an OSC/DCS/APC/PM/SOS string may hold before it counts as a keystroke, not a reply.

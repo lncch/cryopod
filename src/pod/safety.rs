@@ -1,8 +1,5 @@
 //! The safety check: whether a freeze may happen, and the reason shown when it may not.
 
-// Callers (freeze, the pod loop) arrive in later tasks; drop this then.
-#![cfg_attr(not(test), expect(dead_code, reason = "callers arrive in later tasks"))]
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::agents::Info;

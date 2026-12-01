@@ -1,7 +1,5 @@
 //! Settings: defaults, then the config file, then the environment.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "callers arrive in later tasks"))]
-
 use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;

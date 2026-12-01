@@ -10,10 +10,13 @@ Each port task adds its part here. Spec: `docs/superpowers/specs/2026-12-01-cryo
 | Binary | Runs (KB) | Median | Binary size |
 |---|---|---|---|
 | Rust 0.3.0-dev, Task 2 (pass-through pod: PTY, raw mode, copy, resize; no socket, timer or state file yet) | 1344, 1328, 1344 | 1344 KB | 372,288 B (364 KB) |
+| Rust 0.3.0-dev, Task 7 (full pod: socket, ticker, state file, freeze/thaw; first tick at 30 s, so no `ps` gather inside the 20 s window) | 1616, 1600, 1616 | **1616 KB** | 1,646,192 B (1.6 MB) |
+| Rust 0.3.0-dev, Task 7 draft whose first tick fired at start (one `ps` snapshot + claude Find inside the window; worst case after a gather) | 2512, 2480, 2464 | 2480 KB | about 1.6 MB |
 | Go v0.2.1 (`go build .`, full pod) | 8576, 8496, 8576 | 8576 KB | 10,962,338 B (unstripped) |
 
-Measured 2026-12-01 on the owner's Mac. The two pods are not equal yet: the Go pod also runs the
-control socket, the ticker and the state file. Task 7 measures again once the Rust pod has them.
+Measured 2026-12-01 on the owner's Mac. Task 2's pod lacked the socket, ticker and state file;
+Task 7's has them all. Gate (at most 3072 KB): pass, also in the worst case after a gather. The
+bench's 20 s idle is shorter than the 30 s tick, so its median shows a pod before its first gather.
 
 ## API mapping (Task 2)
 
@@ -267,3 +270,80 @@ reference, transcript activity, epoch fallback, frozen reason strings, `ago`). G
   the two differ only when `idle_for` is zero.
 - **Line text**: a line cut inside a UTF-8 character (256-byte cap) is read lossily; Go copied the bytes.
 - **Dead-code expectation** on both files until the pod loop and freeze (Tasks 7-9) call them.
+
+## Pod, run, list, freeze, thaw (Task 7)
+
+### API mapping
+
+| Go | Rust |
+|---|---|
+| `pod.Run(a, name, args, cfg)` | `pod::run(Box<dyn Agent>, &str, &[String], Config) -> i32` (`src/pod/mod.rs`) |
+| `loop` struct, `loop.run` select | `pod::event_loop::Loop` and `Loop::run`: one owner thread, one `mpsc` channel of `Event` (stdin chunk with `Instant`, input closed, `Exited(generation)`, signal, tick, `Facts`, control request + reply sender) |
+| `gather`, `facts` | `event_loop::gather`, `Facts { generation, found: io::Result<(Table, Result<Option<Info>, FindError>)> }` |
+| `startProc`, `proc.end`, `proc.resize` | `pod::proxy::{start, Proc::end, Proc::resize}`; exit and output-done are a `Mutex` + `Condvar` the agent's threads update |
+| `screen`, `frozenScreen`, `printable`, `ShellQuote`, `reset` | `pod::screen::{Screen, frozen_screen, printable, shell_quote, RESET}` (focus-on is appended by the caller: no bool parameter) |
+| `envDuration`, `envSeconds` | `pod::{env_duration, env_seconds, go_duration}` |
+| `cli.list`, `cli.freeze`, `cli.thaw`, `cli.title`, `parseDuration` | `cli::list::{list, render}`, `cli::freeze::{freeze, ask, thaw, title}`, `cli::parse_duration` (`src/cli/{mod,run,list,freeze}.rs`) |
+| `time.Now()` local zone (pod times, "Mon 15:04") | `pod::screen::local` over `sys::utc_offset` (`localtime_r`) |
+
+### Test mapping
+
+| Go | Rust |
+|---|---|
+| `TestPrintableAndQuote` | `pod::screen::tests::printable_and_quote` (+ `shell_quote_empty_word_is_quoted`) |
+| (golden) `frozen_screen.bin` | `pod::screen::tests::frozen_screen_matches_golden`, `frozen_screen_with_arabic_title_matches_golden` |
+| (golden) `list.txt`, `list.json`, `list_empty.*` | `tests/list.rs::{list_text_matches_golden, list_json_matches_golden, list_empty_matches_golden}` (state built like `tools.py mkstate`; the 20 s row is asserted in 20..25 s, then masked) |
+| `parseDuration` (no Go test) | `cli::tests::parse_duration_units` |
+| Review Focus 2 | `tests/pod.rs::panic_in_the_loop_restores_terminal` (panic in the loop on the first key; `stty -a` shows `icanon` and `echo`) |
+| Review Focus 3 | `tests/pod.rs::arabic_title_round_trips_draws_and_aligns` (`-n 'حنش dev'`, session renamed, frozen screen vs golden, pod file raw UTF-8, `list` column of the title and state by characters), `cli::list::tests::non_ascii_titles_align_and_cut_by_characters` (40-character cut, not bytes) |
+| Review Focus 4 | `tests/pod.rs::freeze_and_thaw_after_the_binary_is_deleted` |
+| carried from Task 2 review | `tests/pod.rs::sigint_and_sigquit_leave_pod_agent_and_raw_mode` |
+| (new) | `pod::tests::go_durations`, `event_loop::tests::{focus_sequences_are_removed_in_order, secs_saturates_like_go}`, `screen::tests::local_matches_the_c_library_offset`, `cli::list::tests::zero_idle_time_shows_a_question_mark`, `cli::tests::first_chars_counts_characters_not_bytes` |
+| `pod.go` loop behavior (q window, wake keys, pending freeze, focus, slow tick, socket thaw, auto-freeze, refusals) | the Go e2e suite `tests/e2e` (black box, against the release binary) |
+
+### Deliberate differences
+
+- **Channels.** Go's `select` over several channels is one `mpsc` channel plus `recv_timeout`
+  for the q window and the 50 ms wake poll. While the loop is busy (a freeze's 20 s wait),
+  stdin chunks and ticks queue without bound; Go buffered 64 chunks and dropped ticks. A queued
+  tick is harmless: a gather already running or the waking state skips it.
+- **Agent exit.** Go closed channels; Rust posts `Exited(generation)` and also sets a
+  condvar-guarded status, so a freeze or hangup can wait for exit inside the loop. An exit event
+  from a run that already ended (the freeze waited for it) is ignored by its generation.
+- **PTY reader shutdown.** Go closed the PTY file under the blocked reader. Rust's reader polls
+  the PTY and a socket pair; `Proc::end` closes its end, so the reader drops its copy of the
+  master even when a leftover grandchild holds the PTY open. nix gains its `poll` feature.
+- **Signals to a reaped agent** are not sent (its pid may be reused); Go's `os.Process.Signal`
+  also refused after `Wait`.
+- **Signals before raw mode.** The pod catches SIGWINCH/SIGHUP/SIGTERM/SIGINT/SIGQUIT before it
+  enables raw mode, so a SIGTERM in between cannot leave the terminal raw (Go: after).
+- **Panic hook.** It retries the termios lock for up to 500 ms; if still busy it prints a line
+  asking the user to run `stty sane`, and goes on. The test hook
+  `CRYOPOD_TEST_PANIC=1` panics on the first key in the loop; it is compiled into release builds
+  (an env var nobody sets; it only aborts the pod, after restoring the terminal).
+- **Local time** comes from `localtime_r` (`sys::utc_offset`, new `unsafe`, documented); if it
+  fails, times are written in UTC (Go always had the zone).
+- **Error text** after `no answer from the pod:` is Rust's `io::Error` text (Go: `dial unix ...`).
+- **Ages in the future** (clock skew) show `0 s` in `list` (Go: negative seconds). A frozen pod
+  with no `frozen_at` shows Go's saturated age, `2562047 h 47 min`, as Go did.
+- **Env durations** (`CRYOPOD_TICK`, `CRYOPOD_TERM_WAIT`) use a hand-written Go `ParseDuration`
+  for non-negative values; anything else falls back to the default, as in Go.
+- **`list --json`** inherits Task 4's difference: Go escaped `<`, `>`, `&` in strings.
+- **Dead-code expectations** were removed from `config`, `state`, `agents`, `procs`, `safety`
+  and `unsent`. What still waits for adopt (Task 8): `procs::{argv, exec_path, start_time}`,
+  `procs/argv.rs` readers, `sys::procargs2`; Go's unused state API: `state::{pods_dir, load}`.
+
+### Preserved quirks
+
+- A `q` closes only after the frozen screen is drawn and with nothing else within 300 ms; a key
+  thaw puts a waiting q first in the wake keys; a socket thaw drops it.
+- `IdleSince` is Go's zero time (`list` shows `?`) only when the agent's busy flag is known and
+  there is no key or session activity; otherwise it is at least the epoch, because Go's
+  last-output time starts at `time.Unix(0, 0)`.
+- The first tick comes one period after the start (Go's ticker); with auto-freeze off, ticks
+  refresh `list` only every 5 minutes.
+- `/loop` and `/schedule` pin the pod for its whole life (never cleared).
+
+### Verification
+
+See `.superpowers/sdd/2026-12-01-cryopod-rust-port/task-7-report.md`.

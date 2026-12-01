@@ -2,8 +2,6 @@
 //! busy, and builds the resume command. A wrong session id thaws the user into the wrong chat,
 //! so when two sessions could be the pod's, the adapters refuse to guess.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "callers arrive in later tasks"))]
-
 mod claude;
 mod codex;
 mod gemini;

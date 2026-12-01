@@ -1,8 +1,5 @@
 //! The process table and the exact argv of running processes.
 
-// Task 5 (adapters) and Tasks 6-9 (list, freeze, adopt) are the callers; drop this then.
-#![cfg_attr(not(test), expect(dead_code, reason = "callers arrive in later tasks"))]
-
 mod argv;
 
 use std::collections::{HashMap, HashSet};
@@ -47,17 +44,20 @@ pub(crate) fn snapshot() -> io::Result<Table> {
 }
 
 /// The exact argv of `pid`.
+#[cfg_attr(not(test), expect(dead_code, reason = "adopt (Task 8) calls it"))]
 pub(crate) fn argv(pid: i32) -> io::Result<Vec<String>> {
     argv::read_argv(pid)
 }
 
 /// The file `pid` was started from. A process can change its argv[0] (a pod does), not this.
 /// On Linux a ` (deleted)` suffix, added when the file was replaced on disk, is dropped.
+#[cfg_attr(not(test), expect(dead_code, reason = "adopt (Task 8) calls it"))]
 pub(crate) fn exec_path(pid: i32) -> io::Result<PathBuf> {
     argv::read_exec_path(pid)
 }
 
 /// Now minus the process's elapsed time; `None` if `pid` is unknown.
+#[cfg_attr(not(test), expect(dead_code, reason = "adopt (Task 8) calls it"))]
 pub(crate) fn start_time(table: &Table, pid: i32) -> Option<SystemTime> {
     SystemTime::now().checked_sub(table.get(pid)?.elapsed)
 }

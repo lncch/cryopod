@@ -1,6 +1,12 @@
 //! The pure parsers behind `procs`: `ps` lines, `ps` elapsed time and `kern.procargs2`, plus
 //! the per-OS readers that feed them.
 
+// procs::argv and procs::exec_path, their callers, wait for adopt (Task 8).
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "adopt (Task 8) calls the readers")
+)]
+
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
