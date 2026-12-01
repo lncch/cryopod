@@ -146,7 +146,8 @@ impl Store {
         }
     }
 
-    /// Writes the pod file atomically: a unique temp file in the pods dir, then a rename.
+    /// Writes the pod file atomically: a unique temp file in the pods dir, then a rename. No
+    /// fsync (Go had none): on macOS it is F_FULLFSYNC, milliseconds on the loop thread.
     pub(crate) fn save(&self, p: &Pod) -> io::Result<()> {
         let mut p = p.clone();
         if p.socket.is_empty() {
@@ -159,13 +160,10 @@ impl Store {
             .create(&dir)?;
         let json = serde_json::to_vec(&p).map_err(io::Error::other)?;
         let (tmp, mut f) = create_temp(&dir, p.id)?;
-        let done = f
-            .write_all(&json)
-            .and_then(|()| f.sync_all())
-            .and_then(|()| {
-                drop(f);
-                fs::rename(&tmp, self.pod_file(p.id))
-            });
+        let done = f.write_all(&json).and_then(|()| {
+            drop(f);
+            fs::rename(&tmp, self.pod_file(p.id))
+        });
         if done.is_err() {
             let _ = fs::remove_file(&tmp);
         }
