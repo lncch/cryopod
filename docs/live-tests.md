@@ -217,7 +217,7 @@ zombie note below).
 | Check | Result |
 |---|---|
 | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (gnu and aarch64 musl) | PASS |
-| `cargo test`, arm64 gnu | 204 tests; ETXTBSY fix below; 2 of the last 20 runs hit the two timing races listed below |
+| `cargo test`, arm64 gnu | 204 tests, 20 of 20 runs pass after the fixes below |
 | e2e, arm64 gnu build | PASS, 2 of 2 |
 | e2e, static arm64 musl build (`cargo zigbuild`, as released) | PASS, 40 of 40 (mean 44 s per run) |
 | e2e, static amd64 musl build, under x86 emulation | 1 of 2 failed before the lag-test fix below; TestTypingLag alone then 6 of 6 |
@@ -240,16 +240,18 @@ Fixed by these runs:
 - **`--help` without a terminal.** `help_runs_in_its_own_session` (new) failed on the old
   process-group version and passes with `setsid`.
 
-Still open (test races, not product bugs; changing them needs the owner's OK, as each one
-changes how a timing check works):
+Two more test races, fixed with the owner's OK (Linux: 2 of 20 runs failed before, 0 of 20
+after):
 
-- `tests/pod.rs:504` "no pod file": the test checks for the pod file as soon as the agent prints
-  READY, but the pod saves the file just after it starts the agent (Go did too).
+- `tests/pod.rs` "no pod file": the test checked for the pod file as soon as the agent printed
+  READY, but the pod saves it just after it starts the agent (Go did too). It now waits up to
+  the usual 10 s.
 - `state::tests::dripping_client_is_cut_off_at_the_read_deadline`: "cut off after 991 ms, want
-  about 1 s". The server's 1 s starts at accept; the test starts its clock later, after
-  `connect` and `try_clone`.
-- `help_timeout_kills_the_grandchild_holding_stdout` failed once under `strace` (its script had
-  not written its pidfile within the 500 ms timeout); not seen without `strace`.
+  about 1 s". The server's 1 s starts at accept; the test's clock now starts before `connect`.
+
+Still open (needs the owner's OK): `help_timeout_kills_the_grandchild_holding_stdout` fails when
+its script is killed by the 500 ms timeout before it writes its pidfile. macOS: 2 of 15 full
+runs today, 1 of 15 on the code before today (94af104), so it is older than these changes.
 
 Zombie note: in a container whose process 1 does not reap orphans (for example `su` as
 process 1), killed test processes stay zombies, `kill(pid, 0)` still succeeds on them, and 13
