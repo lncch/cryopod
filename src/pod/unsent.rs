@@ -473,6 +473,8 @@ mod tests {
             (b"\x1b[13;129u", true, true),
             (b"\x1bOM", true, true),
             (b"hi\r", true, true),
+            // a pasted prompt: its text is unknown, the Enter still counts
+            (b"\x1b[200~fix bug\x1b[201~\r", true, true),
             // review r5 #3: the Enters the tracker knows (Kitty, modifyOtherKeys) too
             (b"hi\x1b[13u", true, true),
             (b"hi\x1b[13;1u", true, true),

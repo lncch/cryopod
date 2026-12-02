@@ -193,9 +193,10 @@ Details: [docs/live-tests.md](docs/live-tests.md).
 - Thawing restarts the agent, so MCP servers restart too.
 - Windows is not supported.
 - Two running pods of the same agent in the same folder (the same project for crush and
-  auggie) both refuse to freeze until one of them is frozen, unless the pod was started with a
-  session id. Claude, grok and qwen are not affected (their session id is exact), nor is
-  copilot. A running pod's session can change at any time (`/new`), so cryopod trusts only a
+  auggie) usually both refuse to freeze once each has a session. To keep both freezable,
+  freeze the first before the second starts its session, or close one. Starting a pod with a
+  session id does not help while another pod's newer session is in the folder. Claude, grok
+  and qwen are not affected (their session id is exact), nor is copilot. A running pod's session can change at any time (`/new`), so cryopod trusts only a
   frozen pod's session when it decides whose a new session is.
 - A pod killed without cleanup (`kill -9`, a crash, a power cut) leaves its file, and if its
   pid is later reused by another program, `cryopod list` still shows it and it keeps counting
