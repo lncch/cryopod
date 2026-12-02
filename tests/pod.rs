@@ -1070,15 +1070,16 @@ fn crush_pod_terminal_replies_are_not_a_first_key() {
     let id = pod_id(&s, &child);
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(
-        out.contains("session id") && !out.contains("frozen"),
+        out.contains("session id: ambiguous") && !out.contains("frozen"),
         "froze into another run's session: {out}"
     );
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
 
-/// Review r2 #2: keys that send no prompt (Ctrl+L, a draft typed then erased, an empty
-/// Enter) are not the first prompt: a script's session born after them is still not taken.
+/// Review r2 #2 (rule of review r4): keys that send no prompt (Ctrl+L, a draft cleared with
+/// Ctrl+U, then an Enter on the pristine line) open no prompt gate: a script's session born
+/// after them is still not taken.
 #[test]
 fn crush_pod_keys_without_a_prompt_are_not_a_first_prompt() {
     let s = Scratch::new();
@@ -1098,7 +1099,7 @@ fn crush_pod_keys_without_a_prompt_are_not_a_first_prompt() {
     pty.master
         .try_clone()
         .unwrap()
-        .write_all(b"\x0cdraft\x7f\x7f\x7f\x7f\x7f\r")
+        .write_all(b"\x0cdraft\x15\r")
         .unwrap();
     s.wait_log("draft");
     db.execute(
@@ -1110,16 +1111,16 @@ fn crush_pod_keys_without_a_prompt_are_not_a_first_prompt() {
     let id = pod_id(&s, &child);
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(
-        out.contains("session id") && !out.contains("frozen"),
+        out.contains("session id: ambiguous") && !out.contains("frozen"),
         "froze into another run's session: {out}"
     );
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
 
-/// Review r3 #1: a first prompt whose text cryopod cannot see (a paste) still sets the first
-/// prompt, so the pod's own session is a candidate: with a script's session born later, the
-/// pod refuses or keeps its own, never the script's.
+/// Review r3 #1: a first prompt whose text cryopod cannot see (a paste) still opens the prompt
+/// gate, so the pod's own session is a candidate: with a script's session born later, both
+/// are, and the pod refuses (review r4 #4: the refusal itself is asserted).
 #[test]
 fn crush_pod_unknown_first_prompt_keeps_its_own_session_a_candidate() {
     let s = Scratch::new();
@@ -1159,7 +1160,7 @@ fn crush_pod_unknown_first_prompt_keeps_its_own_session_a_candidate() {
     let id = pod_id(&s, &child);
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(
-        !out.contains("(script)"),
+        out.contains("session id: ambiguous") && !out.contains("frozen"),
         "froze into the script's session: {out}"
     );
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();

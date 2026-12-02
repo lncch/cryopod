@@ -108,11 +108,11 @@ impl Agent for Crush {
             .find(|r| !recorded.is_empty() && r.str("id") == recorded)
             .cloned();
         let born = |r: &Row| r.secs("created_at");
-        // crush writes a row on the first prompt: one from before the first prompt is another run's
+        // crush writes a row on the first prompt: one from before the pod's first key is another run's
         let fresh = after_first_key(
             &top,
             pod,
-            pod.prompted_since(),
+            pod.prompt_floor(),
             |r| r.str("id"),
             born,
             |r| r.secs("updated_at"),

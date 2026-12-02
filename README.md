@@ -151,11 +151,12 @@ did. It refuses to freeze if two match, if another pod in the same folder may ow
 or if the pod resumed a session by position (`codex resume --last`, `gemini --resume latest`,
 `opencode -c`): start it with the session id instead. Crush and auggie keep sessions per
 project, so there "folder" means the project, and a pod anywhere in it counts. Crush, auggie
-and openhands write a session only after the first prompt, so a session born before you first
-sent a prompt in the pod is another run's (a script's `crush run`) and is never taken; one used
-after that refuses, and so does any new one in an adopted pane. Any line you send counts,
-even one cryopod cannot read (a paste, an edited line); a blank Enter, keys that send nothing
-and terminal replies do not.
+and openhands write a session only after the first prompt. Until you press Enter on a line
+you typed something into (or a key cryopod cannot read, like a keypad Enter), cryopod takes no
+new session for the pod; after that, only sessions born after your first key. A session born
+before that key is another run's (a script's `crush run`) and is never taken; one used after
+it refuses, and so does any new one in an adopted pane. A blank Enter, keys with no Enter and
+terminal replies open nothing.
 
 Crush, cursor-agent, goose, droid, auggie and openhands can switch chats inside one run
 (`/new`, and except for goose `/resume` or `/fork`). cryopod refuses when it sees that: a
@@ -196,9 +197,10 @@ Details: [docs/live-tests.md](docs/live-tests.md).
   session id. Claude, grok and qwen are not affected (their session id is exact), nor is
   copilot. A running pod's session can change at any time (`/new`), so cryopod trusts only a
   frozen pod's session when it decides whose a new session is.
-- Crush, auggie and openhands: if you press Enter on a line that started no session (a slash
-  command, an edited line), a one-shot run of the same agent in that folder afterwards (a
-  script's `crush run`) can be taken as the pod's session while the pod has none of its own.
+- Crush, auggie and openhands: once you press Enter on a line you typed into, even if that made
+  no session (a slash command, a cancelled prompt), a one-shot run of the same agent in that
+  folder afterwards (a script's `crush run`) can be taken as the pod's session while the pod
+  has none of its own.
 - **Not supported:** aider and continue (no resume by id), amp (threads live on Amp's
   servers), kiro (store undocumented), and cline: its interactive mode usually runs the agent in
   a shared background hub process, which keeps the session and its memory when the `cline`

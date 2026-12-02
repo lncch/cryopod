@@ -71,7 +71,7 @@ fn gather(
     agent: &dyn Agent,
     p: &Pod,
     (generation, seq): (u64, u64),
-    prompted: Option<SystemTime>,
+    prompt_since: Option<SystemTime>,
 ) -> Facts {
     let found = procs::snapshot_for_pod(&agents::names()).map(|t| {
         let view = PodView {
@@ -87,9 +87,10 @@ fn gather(
                 agent.name(),
                 &p.cwd,
                 p.id,
+                &t,
             ),
             unknown_resume: agent.resumes_unnamed(&p.args),
-            prompted,
+            prompt_since,
         };
         let info = agent.find(&view);
         (t, info)
@@ -141,8 +142,11 @@ pub(super) struct Loop {
     generation: u64,
     unsent: Unsent,
     last_key: Option<SystemTime>,
-    /// When the user first sent a prompt in this agent run (reset on every start).
-    first_prompt: Option<SystemTime>,
+    /// The first key of this agent run (reset on every start).
+    first_key: Option<SystemTime>,
+    /// `first_key` once the input may have sent a prompt (reset on every start); `None`
+    /// before: no new session can be this run's.
+    prompt_since: Option<SystemTime>,
     schedule_pending: bool,
     /// After a thaw, keys wait in `queue` until the agent is ready.
     waking: bool,
@@ -198,7 +202,8 @@ impl Loop {
             generation: 0,
             unsent: Unsent::new(),
             last_key: None,
-            first_prompt: None,
+            first_key: None,
+            prompt_since: None,
             schedule_pending: false,
             waking: false,
             queue: Vec::new(),
@@ -374,7 +379,8 @@ impl Loop {
         self.p.child = p.pid;
         self.p.started = Some(screen::local(SystemTime::now()));
         self.p.args = args.to_vec();
-        self.first_prompt = None;
+        self.first_key = None;
+        self.prompt_since = None;
         self.p.sid.clear();
         self.p.frozen_at = None;
         self.p.resume.clear();
@@ -424,9 +430,13 @@ impl Loop {
             return;
         }
         self.unsent.feed(&b);
-        // only a prompt sent counts: not a terminal reply, nor a key that sends nothing
-        if self.unsent.take_prompted() {
-            self.first_prompt.get_or_insert(SystemTime::now());
+        // the first key bounds when a prompt can have been sent; an Enter or an unknown
+        // sequence says one may have been (a terminal reply or a lone key does not)
+        if self.unsent.take_keyed() {
+            self.first_key.get_or_insert(SystemTime::now());
+        }
+        if self.unsent.take_may_send() && self.prompt_since.is_none() {
+            self.prompt_since = self.first_key.or_else(|| Some(SystemTime::now()));
         }
         for line in self.unsent.take_sent() {
             let s = line.trim();
@@ -675,7 +685,7 @@ impl Loop {
     fn gather_in_background(&mut self, control: Option<(Request, Sender<Reply>)>) {
         self.gathers += 1;
         let (agent, p, generation) = (Arc::clone(&self.agent), self.p.clone(), self.generation);
-        let (prompted, seq) = (self.first_prompt, self.gathers);
+        let (prompt_since, seq) = (self.prompt_since, self.gathers);
         let mut delay = self.set.test_gather_delay;
         if control.is_some() {
             delay = delay.saturating_add(self.set.test_control_gather_delay);
@@ -683,7 +693,7 @@ impl Loop {
         let tx = self.sinks.events.clone();
         thread::spawn(move || {
             thread::sleep(delay);
-            let f = gather(&*agent, &p, (generation, seq), prompted);
+            let f = gather(&*agent, &p, (generation, seq), prompt_since);
             let _ = tx.send(match control {
                 None => Event::Facts(f),
                 Some((req, reply)) => Event::ControlFacts(req, reply, f),

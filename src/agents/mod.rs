@@ -34,6 +34,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 
 use crate::help::{self, Help};
+use crate::procs::Table;
 use crate::state::Pod;
 
 /// What an adapter may know about the pod.
@@ -52,19 +53,21 @@ pub(crate) struct PodView {
     pub(crate) rivals: Vec<Rival>,
     /// The agent was told to resume a session by position (`--last`, `latest`, `-c`).
     pub(crate) unknown_resume: bool,
-    /// When the user first sent a prompt in this agent run (a submitted line with known text);
-    /// `None`: not yet, or unknown (an adopted pane, a recalled history line). A session the
-    /// agent writes only on a prompt cannot be the pod's if it was born before then: it is
-    /// another run's, like a one-shot `crush run` in a script.
-    pub(crate) prompted: Option<SystemTime>,
+    /// The first key of this agent run, once its input may have sent a prompt (an Enter on a
+    /// line that was not pristine, or a sequence cryopod does not know); `None`: no prompt yet,
+    /// or unknown (an adopted pane). A session the agent writes only on a prompt cannot be the
+    /// pod's if it was born before the first key, nor at all while no prompt may have been sent:
+    /// it is another run's, like a one-shot `crush run` in a script.
+    pub(crate) prompt_since: Option<SystemTime>,
 }
 
 /// The other pods of `agent` in `cwd` among `pods` (pod `me` left out). Claude's session id is
 /// exact, so its pods need none. Crush and auggie keep sessions per project (the nearest
 /// `.crush`, the git root), so a pod anywhere in the same project is a rival. A pod started
 /// with a flag that moves its folder or store (`hermes --in DIR`, `crush -D DIR`) works where
-/// its pod file does not say, so it counts in every folder.
-pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32) -> Vec<Rival> {
+/// its pod file does not say, so it counts in every folder. A file whose pid `table` shows was
+/// reused (a pod that died without cleanup) is none.
+pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32, table: &Table) -> Vec<Rival> {
     if agent == "claude" {
         return Vec::new();
     }
@@ -72,7 +75,10 @@ pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32) -> Vec<Rival
     pods.iter()
         .filter(|o| {
             let elsewhere = has_flag(&o.args, elsewhere_flags(agent));
-            o.id != me && o.agent == agent && (elsewhere || scope(agent, &o.cwd) == here)
+            o.id != me
+                && o.agent == agent
+                && (elsewhere || scope(agent, &o.cwd) == here)
+                && !reused(o, table)
         })
         .map(|o| Rival {
             id: o.id,
@@ -82,6 +88,22 @@ pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32) -> Vec<Rival
             frozen: o.state == "frozen",
         })
         .collect()
+}
+
+/// How much later than a pod file's agent run its pid's process may have started and still be
+/// that pod: `ps` gives whole seconds, and the clock may be stepped meanwhile.
+const REUSE_SLACK: Duration = Duration::from_secs(60);
+
+/// A pod process always starts before its agent run, so a live pid whose process started well
+/// after the pod file's `started` was reused: the file is a dead pod's (killed, or a reboot),
+/// not a rival. A pid `ps` did not list (another user's, hidden) cannot be inspected and stays
+/// a rival: the side that refuses.
+fn reused(o: &Pod, table: &Table) -> bool {
+    let (Some(proc_start), Some(started)) = (crate::procs::start_time(table, o.id), o.started)
+    else {
+        return false;
+    };
+    proc_start > SystemTime::from(started) + REUSE_SLACK
 }
 
 /// The flags after which `agent` works in, or keeps its sessions in, another folder than the
@@ -423,12 +445,12 @@ fn pick<T>(
 }
 
 /// For an agent that writes a session only after a prompt: the sessions born since the pod's
-/// first prompt (`since`, from [`PodView::prompted_since`] or the start when the args hold a
-/// prompt or the agent writes its session at start), which may be its own. A session born
-/// after the start but before that prompt is another run's, unless it was written after it:
-/// then the chat may have switched to it, and this refuses. With no first prompt known (an
-/// adopted pane, or none sent yet) any session born since the start other than the recorded
-/// one refuses: it may be the open chat.
+/// first key (`since`, from [`PodView::prompt_floor`], or the start when the args hold a prompt
+/// or the agent writes its session at start), which may be its own. A session born after the
+/// start but before that key is another run's, unless it was written after it: then the chat
+/// may have switched to it, and this refuses. While no prompt may have been sent, or it is
+/// unknown (an adopted pane), any session born since the start other than the recorded one
+/// refuses: it may be the open chat.
 fn after_first_key<T: Clone>(
     all: &[T],
     pod: &PodView,
@@ -451,14 +473,14 @@ fn after_first_key<T: Clone>(
         match since {
             None => {
                 return Err(FindError::Ambiguous(format!(
-                    "{what} session {} started since this pod did, and cryopod does not know when you first sent a prompt in the pod; it will not guess",
+                    "{what} session {} started since this pod did, and cryopod has not seen a prompt sent in the pod; it will not guess",
                     id(s)
                 )))
             }
             Some(k) if b >= k => fresh.push(s.clone()),
             Some(k) if written(s).is_some_and(|w| w >= k) => {
                 return Err(FindError::Ambiguous(format!(
-                    "{what} session {} started before your first prompt in this pod and was used after; the chat may have switched to it, so cryopod will not guess",
+                    "{what} session {} started before your first key in this pod and was used after; the chat may have switched to it, so cryopod will not guess",
                     id(s)
                 )))
             }
@@ -709,10 +731,10 @@ fn uuid_resume(args: &[String], session_id: &[&str], resume: &[&str]) -> (Option
 
 impl PodView {
     /// For an agent that writes a session only on a prompt: the earliest birth of a session
-    /// this pod wrote, its first prompt (with the usual slack); `None` before it. When the
-    /// pod's args hold a first prompt, the adapter uses the start instead.
-    fn prompted_since(&self) -> Option<SystemTime> {
-        self.prompted.map(born_after)
+    /// this pod wrote, its first key (with the usual slack), once a prompt may have been sent;
+    /// `None` before. When the pod's args hold a first prompt, the adapter uses the start.
+    fn prompt_floor(&self) -> Option<SystemTime> {
+        self.prompt_since.map(born_after)
     }
 
     /// The agent's pid, then every pid under it.

@@ -246,10 +246,10 @@ impl Agent for OpenHands {
             .iter()
             .find(|c| !recorded.is_empty() && c.id == recorded)
             .cloned();
-        // written on the first message: one from before the first prompt (or `-t`/`-f`) is another run's
+        // written on the first message: one from before the pod's first key (or `-t`/`-f`) is another run's
         let since = has_flag(&pod.args, &["-t", "--task", "-f", "--file"])
             .then(|| born_after(pod.started))
-            .or_else(|| pod.prompted_since());
+            .or_else(|| pod.prompt_floor());
         let fresh = after_first_key(
             &convs,
             pod,

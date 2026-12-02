@@ -20,6 +20,7 @@ use super::super::goose::Goose;
 use super::super::openhands::OpenHands;
 use super::super::{is_uuid, names, new, new_uuid, rivals, Agent, FindError, Info, PodView, Rival};
 use super::{now, pod, strings, write};
+use crate::procs::Table;
 use crate::testutil::{env_lock, TempDir};
 
 const MIN: Duration = Duration::from_secs(60);
@@ -83,7 +84,7 @@ fn rivals_share_a_project_store() {
         ..crate::state::Pod::default()
     };
     let ids = |pods: &[crate::state::Pod], agent: &str, cwd: &str| -> Vec<i32> {
-        rivals(pods, agent, &format!("{r}/{cwd}"), 1)
+        rivals(pods, agent, &format!("{r}/{cwd}"), 1, &Table::default())
             .iter()
             .map(|x| x.id)
             .collect()
@@ -661,19 +662,19 @@ fn crush_needs_a_key_typed_before_the_session() {
     let root = TempDir::new();
     let proj = crush_db(&root, &[(U2, None, 3, 3, 1)]);
     let mut p = crush_pod(&proj);
-    p.prompted = None;
+    p.prompt_since = None;
     assert!(ambiguous(&crush().find(&p)), "nothing typed yet");
-    p.prompted = Some(now() + MIN);
+    p.prompt_since = Some(now() + MIN);
     assert!(
         crush().find(&p).unwrap().is_none(),
         "born before the first key"
     );
-    p.prompted = Some(now());
+    p.prompt_since = Some(now());
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U2);
     // a recorded session needs no key
     let proj = crush_db(&root, &[(U1, None, -60, -50, 4)]);
     let mut p = crush_pod(&proj);
-    p.prompted = None;
+    p.prompt_since = None;
     p.recorded = Some(U1.into());
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U1);
 }
@@ -685,7 +686,7 @@ fn r1_03_crush_unknown_typing_or_a_switch_refuses() {
     let root = TempDir::new();
     let proj = crush_db(&root, &[(U1, None, -600, -500, 4), (U2, None, 3, 3, 1)]);
     let mut p = crush_pod(&proj);
-    p.prompted = None;
+    p.prompt_since = None;
     p.recorded = Some(U1.into());
     assert!(
         ambiguous(&crush().find(&p)),
@@ -697,13 +698,13 @@ fn r1_03_crush_unknown_typing_or_a_switch_refuses() {
     let proj = crush_db(&root, &[(U1, None, -60, -10, 2), (U2, None, -5, -5, 1)]);
     let mut p = crush_pod(&proj);
     p.started = now() - Duration::from_secs(100);
-    p.prompted = Some(now() - Duration::from_secs(40));
+    p.prompt_since = Some(now() - Duration::from_secs(40));
     assert!(ambiguous(&crush().find(&p)), "missed the switch");
     // the same session left alone since the key is another run's: the pod's is taken
     let proj = crush_db(&root, &[(U1, None, -60, -50, 2), (U2, None, -5, -5, 1)]);
     let mut p = crush_pod(&proj);
     p.started = now() - Duration::from_secs(100);
-    p.prompted = Some(now() - Duration::from_secs(40));
+    p.prompt_since = Some(now() - Duration::from_secs(40));
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U2);
 }
 
@@ -767,13 +768,54 @@ fn r3_02_only_a_frozen_rivals_session_is_trusted() {
         ..crate::state::Pod::default()
     };
     let mut p = crush_pod(&proj);
-    p.rivals = rivals(&[rival("awake")], "crush", &proj, 1);
+    p.rivals = rivals(&[rival("awake")], "crush", &proj, 1, &Table::default());
     assert!(
         ambiguous(&crush().find(&p)),
         "trusted a running rival's old sid"
     );
-    p.rivals = rivals(&[rival("frozen")], "crush", &proj, 1);
+    p.rivals = rivals(&[rival("frozen")], "crush", &proj, 1, &Table::default());
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U2);
+}
+
+/// Review r4 #3: a pod file left by a pod that died without cleanup, whose pid now belongs to
+/// another process (here a `sleep` that started after the file's agent run), is no rival. The
+/// pod process always starts before its agent run, so a process that started well after the
+/// file's `started` is not that pod.
+#[test]
+fn r4_03_a_reused_pid_is_no_rival() {
+    let mut sleep = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let pid = i32::try_from(sleep.id()).unwrap();
+    let table = crate::procs::snapshot().unwrap();
+    let file = |started: SystemTime| crate::state::Pod {
+        id: pid,
+        agent: "crush".into(),
+        cwd: "/w".into(),
+        state: "awake".into(),
+        started: Some(started.into()),
+        ..crate::state::Pod::default()
+    };
+    let ghost = rivals(&[file(now() - MIN * 60)], "crush", "/w", 1, &table);
+    // a live pod's process started before its agent run: still a rival
+    let live = rivals(&[file(SystemTime::now() + MIN)], "crush", "/w", 1, &table);
+    // not in the process table (cannot be inspected): kept, the side that refuses
+    let unseen = rivals(
+        &[file(now() - MIN * 60)],
+        "crush",
+        "/w",
+        1,
+        &Table::default(),
+    );
+    let _ = sleep.kill();
+    let _ = sleep.wait();
+    assert!(
+        ghost.is_empty(),
+        "a reused pid counted as a rival: {ghost:?}"
+    );
+    assert_eq!(live.len(), 1, "a live pod was dropped");
+    assert_eq!(unseen.len(), 1, "an uninspectable pod was dropped");
 }
 
 #[test]
@@ -1349,9 +1391,9 @@ fn openhands_needs_a_key_typed_before_the_conversation() {
     let late = now() + Duration::from_secs(3);
     oh_conv(home.path(), H2, "/w", "idle", Some(late), late);
     let mut p = pod(Some(home.path()));
-    p.prompted = None;
+    p.prompt_since = None;
     assert!(ambiguous(&openhands().find(&p)), "nothing typed yet");
-    p.prompted = Some(now() + MIN);
+    p.prompt_since = Some(now() + MIN);
     assert!(
         openhands().find(&p).unwrap().is_none(),
         "born before the first key"
@@ -1373,7 +1415,7 @@ fn r1_03_openhands_unknown_typing_or_a_switch_refuses() {
     oh_conv(h, H1, "/w", "idle", Some(ago(600)), ago(600));
     oh_conv(h, H2, "/w", "idle", Some(late), late);
     let mut p = pod(Some(h));
-    p.prompted = None;
+    p.prompt_since = None;
     p.recorded = Some(H1.into());
     assert!(
         ambiguous(&openhands().find(&p)),
@@ -1385,7 +1427,7 @@ fn r1_03_openhands_unknown_typing_or_a_switch_refuses() {
     oh_conv(h, H2, "/w", "idle", Some(ago(5)), ago(5));
     let mut p = pod(Some(h));
     p.started = ago(100);
-    p.prompted = Some(ago(40));
+    p.prompt_since = Some(ago(40));
     assert!(ambiguous(&openhands().find(&p)), "missed the switch");
 }
 
@@ -2069,9 +2111,9 @@ fn auggie_needs_a_key_typed_before_the_session() {
     let late = now() + Duration::from_secs(3);
     auggie_session(home.path(), "/w", U2, late, late, 2, &json!({}));
     let mut p = pod(Some(home.path()));
-    p.prompted = None;
+    p.prompt_since = None;
     assert!(ambiguous(&auggie().find(&p)), "nothing typed yet");
-    p.prompted = Some(now() + MIN);
+    p.prompt_since = Some(now() + MIN);
     assert!(
         auggie().find(&p).unwrap().is_none(),
         "born before the first key"
@@ -2099,7 +2141,7 @@ fn r1_03_auggie_unknown_typing_or_a_switch_refuses() {
     );
     auggie_session(h, "/w", U2, late, late, 2, &json!({}));
     let mut p = pod(Some(h));
-    p.prompted = None;
+    p.prompt_since = None;
     p.recorded = Some(U1.into());
     assert!(
         ambiguous(&auggie().find(&p)),
@@ -2112,7 +2154,7 @@ fn r1_03_auggie_unknown_typing_or_a_switch_refuses() {
     auggie_session(h, "/w", U2, ago(5), ago(5), 1, &json!({}));
     let mut p = pod(Some(h));
     p.started = ago(100);
-    p.prompted = Some(ago(40));
+    p.prompt_since = Some(ago(40));
     assert!(ambiguous(&auggie().find(&p)), "missed the switch");
 }
 
@@ -2148,7 +2190,7 @@ fn r2_07_auggie_fork_file_is_written_at_start() {
     let mut p = pod(Some(h));
     p.args = strings(&["--fork", U1]);
     for prompted in [None, Some(now() + MIN / 2)] {
-        p.prompted = prompted;
+        p.prompt_since = prompted;
         assert_eq!(auggie().find(&p).unwrap().unwrap().sid, U3, "{prompted:?}");
     }
 }

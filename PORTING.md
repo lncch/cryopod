@@ -836,3 +836,56 @@ Changed expectations:
   now count as the first prompt (were: not).
 - Round 2's pod test `pod_file_stops_claiming_a_session_it_no_longer_finds` is removed with the
   code it tested.
+
+### v0.5.0 review round 4 (outside review, Gemini, 2026-12-02)
+
+Four findings. Each fixed one has a test that failed before its fix.
+
+1. and 2. (and the Kitty/keypad Enter note) **The first prompt, by construction** (fixed). The
+   line tracker answers "is there unsent text", not "was a prompt sent", and three rounds each
+   found an Enter it judged wrongly (an Alt+key leftover, a `\` continuation before the dirty
+   check, a line cut at 256 bytes, Enter variants that hit `unknown()`). It no longer judges
+   line text for this. Two values instead:
+   - the time bound is the first key (`Unsent::take_keyed`: any byte outside a terminal reply,
+     focus or mouse report). No prompt can be sent before it, so it is never later than the
+     real first prompt;
+   - the gate "a prompt may have been sent" (`Unsent::take_may_send`) opens on any Enter (`\r`
+     or `\n`, in any parser state, after a `\`, past 256 bytes) on a line that is not pristine
+     (a key fed since the last reset or submit), or on any sequence the tracker does not know
+     (`unknown()`, which covers Kitty and keypad Enters, but also Tab, arrows and paste
+     brackets: more "maybe", the safe side).
+   `Loop::first_key` and `Loop::prompt_since` (the first key once the gate opened) replace
+   `Loop::first_prompt`; both reset in `start`, which the thaw also goes through.
+   `PodView::prompted` became `PodView::prompt_since` and `prompted_since()` became
+   `prompt_floor()`. Crush, auggie and openhands: gate closed, no new non-recorded session is
+   the pod's (refusal, as before); gate open, the candidates are born at or after
+   `born_after(first key)`. Known limit (README): an Enter that opened the gate but made no
+   session, then a one-shot run of the agent in the folder while the pod has none. Test
+   `pod::unsent::tests::first_key_and_the_prompt_gate` (replaces round 3's
+   `first_prompt_is_the_first_enter_on_a_line_not_known_blank`): `\x1bp\x7f\r`, `\x1b \r`,
+   `\\\x1b[A\r`, `\\\t\r`, a 300-byte line with `\` at byte 256, `fix C:\\\r`,
+   `\x1b[13;129u` and `\x1bOM` open the gate; Ctrl+L, `a` + Backspace, a draft cleared with
+   Ctrl+U then Enter, a pristine Enter, terminal replies, focus and mouse reports do not.
+3. **A dead pod's file with a reused pid** (fixed in `rivals`). A pod process always starts
+   before its agent run (and a thaw only moves the file's `started` later), so a live pid
+   whose process started more than 60 s (`REUSE_SLACK`: `ps` whole seconds, clock steps) after
+   the file's `started` belongs to someone else, and `rivals` leaves it out. It reads the
+   process table `gather` and adopt already hold (`procs::start_time`), so no new `ps` call.
+   A pid `ps` did not list (another user's process, a hidden `/proc`) cannot be inspected and
+   stays a rival: the side that refuses. EPERM from `kill(pid, 0)` still counts as alive in
+   `state::list`, as before. Not changed: `state::list` itself, so `cryopod list` still shows
+   such a ghost until its pid exits (the same check there would drop the Go-golden list
+   fixtures, whose `sleep` stand-ins start long after the fixtures' `started`, so it is not
+   free). Test `r4_03_a_reused_pid_is_no_rival` (a live `sleep` as the pid).
+4. **A weak pod test assertion** (fixed). `crush_pod_unknown_first_prompt_keeps_its_own_session_a_candidate`
+   now asserts the refusal (`session id: ambiguous`, not frozen). The same tightening applies to
+   `crush_pod_terminal_replies_are_not_a_first_key` and
+   `crush_pod_keys_without_a_prompt_are_not_a_first_prompt` (both asserted only "session id").
+   The other round 1 to 3 pod tests already assert their exact outcome.
+
+Changed expectations:
+- `crush_pod_keys_without_a_prompt_are_not_a_first_prompt` types `\x0cdraft\x15\r` (a draft
+  cleared with Ctrl+U, then Enter on the pristine line), not `\x0cdraft` + five Backspaces +
+  `\r`: under the new rule an Enter after keys opens the gate (that case is the known limit).
+- `rivals()` takes the process table; the wave-1 and wave-2 test calls pass an empty one
+  (nothing inspectable: every pod stays, as before).

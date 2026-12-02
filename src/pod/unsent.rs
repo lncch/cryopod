@@ -44,8 +44,12 @@ pub(crate) struct Unsent {
     params: Vec<u8>,
     /// Mouse bytes left.
     skip: usize,
-    /// Lines that may be prompts sent since the last `take_prompted`.
-    prompts: usize,
+    /// Keys pressed since the last `take_keyed`.
+    keys: usize,
+    /// Enters and unknown sequences that may have sent a prompt since the last `take_may_send`.
+    gate: usize,
+    /// Keys fed since the last reset or submit; zero: the line is pristine.
+    line_keys: usize,
 }
 
 impl Unsent {
@@ -61,7 +65,9 @@ impl Unsent {
             state: State::Ground,
             params: Vec::new(),
             skip: 0,
-            prompts: 0,
+            keys: 0,
+            gate: 0,
+            line_keys: 0,
         }
     }
 
@@ -88,6 +94,7 @@ impl Unsent {
         self.params.clear();
         self.skip = 0;
         self.str_len = 0;
+        self.line_keys = 0;
     }
 
     /// Returns lines submitted with Enter since the last call.
@@ -103,14 +110,29 @@ impl Unsent {
         std::mem::take(&mut self.maybe_schedule)
     }
 
-    /// Whether a prompt may have been sent since the last call: an Enter on a line not known
-    /// to be blank (its text unknown, a slash command or any text). A blank Enter, a key that
-    /// sends nothing or a terminal reply is not one. Reset does not clear it.
-    pub(crate) fn take_prompted(&mut self) -> bool {
-        std::mem::take(&mut self.prompts) > 0
+    /// Whether a key was pressed since the last call: any byte outside a terminal reply, a
+    /// focus report or a mouse report. No prompt can be sent before one. Reset does not clear it.
+    pub(crate) fn take_keyed(&mut self) -> bool {
+        std::mem::take(&mut self.keys) > 0
+    }
+
+    /// Whether a prompt may have been sent since the last call: an Enter on a line that was not
+    /// pristine (a key fed since the last reset or submit, in any parser state), or a sequence
+    /// the tracker does not know (a Kitty or keypad Enter among them). This does not judge the
+    /// line's text, so it errs to "maybe". Reset does not clear it.
+    pub(crate) fn take_may_send(&mut self) -> bool {
+        std::mem::take(&mut self.gate) > 0
+    }
+
+    /// A key was fed.
+    fn key(&mut self) {
+        self.keys = self.keys.saturating_add(1);
+        self.line_keys = self.line_keys.saturating_add(1);
     }
 
     fn unknown(&mut self) {
+        self.key();
+        self.gate = self.gate.saturating_add(1);
         self.dirty = true;
         self.line_dirty = true;
     }
@@ -130,12 +152,6 @@ impl Unsent {
         } else {
             String::from_utf8_lossy(&self.line).into_owned()
         };
-        // Any line not known to be blank may be a prompt: a pasted or edited one (text
-        // unknown), a slash command, an Alt+key leftover. Too early a first prompt only adds
-        // candidates (refusals); too late would skip the pod's own session.
-        if self.line_dirty || !line.trim().is_empty() {
-            self.prompts = self.prompts.saturating_add(1);
-        }
         self.sent.push(line);
         self.reset();
     }
@@ -158,6 +174,12 @@ impl Unsent {
 
     pub(crate) fn feed(&mut self, bytes: &[u8]) {
         for &c in bytes {
+            // An Enter on a line that is not pristine may send a prompt, whatever the parser
+            // makes of the line (a `\` continuation, a truncated line, an Alt+key leftover).
+            let pristine = self.line_keys == 0 && self.state == State::Ground;
+            if matches!(c, b'\r' | b'\n') && self.state != State::Mouse && !pristine {
+                self.gate = self.gate.saturating_add(1);
+            }
             match self.state {
                 State::Ground => self.ground(c),
                 State::Esc => self.esc(c),
@@ -240,6 +262,10 @@ impl Unsent {
     }
 
     fn ground(&mut self, c: u8) {
+        // outside an escape sequence every byte is a key (replies all start with ESC)
+        if c != 0x1b {
+            self.key();
+        }
         match c {
             0x1b => self.state = State::Esc,
             b'\r' => self.enter(),
@@ -397,43 +423,51 @@ mod tests {
         u
     }
 
-    /// The first prompt is the first Enter on a line not known to be blank (review r3 #1/#3):
-    /// a line with unknown text (a paste, an arrow edit, a recalled history line), a slash
-    /// command or an Alt+key leftover counts, so the bound is never later than the pod's real
-    /// first prompt. A blank Enter, keys with no Enter, a `\`-continued line, terminal replies,
-    /// focus and mouse reports do not.
+    /// Review r4: the first key bounds when a prompt can have been sent (a reply, focus or mouse
+    /// report is not a key), and a prompt may have been sent once the input held an Enter on a
+    /// line that was not pristine (any key fed since the last reset or submit, in any parser
+    /// state) or a sequence the tracker does not know (Kitty and keypad Enters among them).
     #[test]
-    fn first_prompt_is_the_first_enter_on_a_line_not_known_blank() {
-        let mut u = Unsent::new();
-        for (input, prompted) in [
-            (GHOSTTY, false),
-            (b"\x1b[I\x1b[O".as_slice(), false),
-            (b"\x1b[<0;10;5M\x1b[<0;10;5m".as_slice(), false),
-            (b"\x0c".as_slice(), false),
-            (b"\x03".as_slice(), false),
-            (b"\x7f".as_slice(), false),
-            (b"a\x7f".as_slice(), false),
-            (b"\r".as_slice(), false),
-            (b"draft\x15".as_slice(), false),
-            (b"   \r".as_slice(), false),
-            (b"\x1b\x7f\r".as_slice(), false),
-            (b"line one\\\r".as_slice(), false),
-            (b"\x03".as_slice(), false),
-            (b"/help\r".as_slice(), true),
-            (b"\x1b[A\r".as_slice(), true),
-            (b"\x1b[200~fix bug\x1b[201~\r".as_slice(), true),
-            (b"fix bg\x1b[Du\r".as_slice(), true),
-            (b"\x1bx\r".as_slice(), true),
-            (b"h".as_slice(), false),
-            (b"\r".as_slice(), true),
-            (b"fix it\x1b[13u".as_slice(), true),
-            (b"".as_slice(), false),
-        ] {
+    fn first_key_and_the_prompt_gate() {
+        let long = [
+            vec![b'a'; 255],
+            b"\\".to_vec(),
+            vec![b'b'; 44],
+            b"\r".to_vec(),
+        ]
+        .concat();
+        let cases: Vec<(&[u8], bool, bool)> = vec![
+            (GHOSTTY, false, false),
+            (b"\x1b[I\x1b[O", false, false),
+            (b"\x1b[<0;10;5M\x1b[<0;10;5m", false, false),
+            (b"\x1b[M !!", false, false),
+            (b"\x0c", true, false),
+            (b"a\x7f", true, false),
+            (b"\r", true, false),
+            (b"draft\x15\r", true, false),
+            (b"\x1bp\x7f\r", true, true),
+            (b"\x1b \r", true, true),
+            (b"\\\x1b[A\r", true, true),
+            (b"\\\t\r", true, true),
+            (&long, true, true),
+            (b"fix C:\\\r", true, true),
+            (b"\x1b[13;129u", true, true),
+            (b"\x1bOM", true, true),
+            (b"hi\r", true, true),
+        ];
+        for (input, keyed, gate) in cases {
+            let mut u = Unsent::new();
             u.feed(input);
-            assert_eq!(u.take_prompted(), prompted, "{input:?}");
+            assert_eq!(
+                (u.take_keyed(), u.take_may_send()),
+                (keyed, gate),
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+            assert_eq!((u.take_keyed(), u.take_may_send()), (false, false), "taken");
         }
         let mut split = split_feed(GHOSTTY);
-        assert!(!split.take_prompted(), "split replies");
+        assert_eq!((split.take_keyed(), split.take_may_send()), (false, false));
     }
 
     #[test]
