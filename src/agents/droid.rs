@@ -256,7 +256,10 @@ impl Agent for Droid {
         // A new child (a /fork, /compress or /handoff) moved the chat; only a pod started with
         // --fork owns one.
         if !forks(&pod.args) {
-            if let Some(c) = all.iter().find(|x| is_new(x) && x.child) {
+            if let Some(c) = all
+                .iter()
+                .find(|x| is_new(x) && x.child && x.id != recorded)
+            {
                 return Err(FindError::Ambiguous(format!(
                     "droid session {} was forked off in this folder since this pod started; cryopod cannot tell which session this pod has open",
                     c.id

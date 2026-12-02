@@ -352,6 +352,7 @@ fn goose_refuses_to_guess() {
         id: 77,
         started: now(),
         sid: String::new(),
+        frozen: false,
     }];
     assert!(ambiguous(&g.find(&p)));
     // a store that is not a database refuses
@@ -377,6 +378,7 @@ fn r1_02_a_rival_owns_a_session_from_its_start_second() {
         id: 9,
         started: base + Duration::from_millis(500),
         sid: String::new(),
+        frozen: false,
     }];
     assert!(ambiguous(&goose().find(&p)), "took the rival's session");
 }
@@ -633,6 +635,7 @@ fn crush_refuses_to_guess() {
         id: 9,
         started: now(),
         sid: String::new(),
+        frozen: false,
     }];
     assert!(ambiguous(&c.find(&p)));
     // a data dir or folder flag moves the store where cryopod does not look: nothing
@@ -745,6 +748,32 @@ fn r2_05_crush_one_bound_for_old_and_new() {
         ambiguous(&crush().find(&p)),
         "missed a session born in the gap"
     );
+}
+
+/// Review r3 #2: a running rival's pod file shows only what its last check saw, so its sid
+/// does not excuse it: it may have moved to the new session since. A frozen rival's sid is
+/// fixed, so a frozen pod with another session is no owner.
+#[test]
+fn r3_02_only_a_frozen_rivals_session_is_trusted() {
+    let root = TempDir::new();
+    let proj = crush_db(&root, &[(U1, None, -600, -500, 4), (U2, None, 3, 3, 1)]);
+    let rival = |state: &str| crate::state::Pod {
+        id: 9,
+        agent: "crush".into(),
+        cwd: proj.clone(),
+        state: state.into(),
+        sid: U1.into(),
+        started: Some(now().into()),
+        ..crate::state::Pod::default()
+    };
+    let mut p = crush_pod(&proj);
+    p.rivals = rivals(&[rival("awake")], "crush", &proj, 1);
+    assert!(
+        ambiguous(&crush().find(&p)),
+        "trusted a running rival's old sid"
+    );
+    p.rivals = rivals(&[rival("frozen")], "crush", &proj, 1);
+    assert_eq!(crush().find(&p).unwrap().unwrap().sid, U2);
 }
 
 #[test]
@@ -1010,6 +1039,7 @@ fn cursor_refuses_to_guess() {
         id: 9,
         started: now(),
         sid: String::new(),
+        frozen: false,
     }];
     assert!(ambiguous(&c.find(&p)));
     // --workspace and --worktree move the chat to another folder's bucket: nothing
@@ -1303,6 +1333,7 @@ fn openhands_refuses_to_guess() {
         id: 9,
         started: now(),
         sid: String::new(),
+        frozen: false,
     }];
     assert!(ambiguous(&o.find(&p)));
     // a broken state file on a new conversation refuses
@@ -1553,6 +1584,19 @@ fn r1_05_06_droid_prompt_words() {
     );
 }
 
+/// Review r3 #5 for droid: a thawed fork child within the slack still finds itself.
+#[test]
+fn r3_05_droid_thawed_fork_finds_its_recorded_child() {
+    let home = TempDir::new();
+    let h = home.path();
+    droid_session(h, U1, now() - MIN * 10, 4, &json!({}));
+    droid_session(h, U3, now(), 2, &json!({"parent": U1}));
+    let mut p = pod(Some(h));
+    p.args = strings(&["--resume", U3]);
+    p.recorded = Some(U3.into());
+    assert_eq!(droid().find(&p).unwrap().unwrap().sid, U3);
+}
+
 #[test]
 fn droid_finds_the_session_born_in_this_folder() {
     let home = TempDir::new();
@@ -1639,6 +1683,7 @@ fn droid_refuses_to_guess() {
         id: 9,
         started: now(),
         sid: String::new(),
+        frozen: false,
     }];
     assert!(ambiguous(&d.find(&p)));
     // --cwd or a worktree moves the session to another folder: nothing
@@ -1984,6 +2029,7 @@ fn auggie_refuses_to_guess() {
         id: 9,
         started: now(),
         sid: String::new(),
+        frozen: false,
     }];
     assert!(ambiguous(&a.find(&p)));
     // flags that move the project or the store, or keep no session: nothing
@@ -2105,6 +2151,40 @@ fn r2_07_auggie_fork_file_is_written_at_start() {
         p.prompted = prompted;
         assert_eq!(auggie().find(&p).unwrap().unwrap().sid, U3, "{prompted:?}");
     }
+}
+
+/// Review r3 #5: a pod thawed into its fork (recorded, no `--fork` any more) within the slack
+/// of the fork's birth still finds its recorded session.
+#[test]
+fn r3_05_auggie_thawed_fork_finds_its_recorded_child() {
+    let home = TempDir::new();
+    let h = home.path();
+    let parent = h
+        .join("sessions-v2")
+        .join(auggie_folder("/w"))
+        .join(format!("{U1}.jsonl"));
+    auggie_session(
+        h,
+        "/w",
+        U1,
+        now() - MIN * 10,
+        now() - MIN * 10,
+        4,
+        &json!({}),
+    );
+    auggie_session(
+        h,
+        "/w",
+        U3,
+        now(),
+        now(),
+        5,
+        &json!({"parentSession": parent.to_string_lossy()}),
+    );
+    let mut p = pod(Some(h));
+    p.args = strings(&["--session", U3]);
+    p.recorded = Some(U3.into());
+    assert_eq!(auggie().find(&p).unwrap().unwrap().sid, U3);
 }
 
 #[test]

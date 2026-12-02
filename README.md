@@ -153,8 +153,9 @@ or if the pod resumed a session by position (`codex resume --last`, `gemini --re
 project, so there "folder" means the project, and a pod anywhere in it counts. Crush, auggie
 and openhands write a session only after the first prompt, so a session born before you first
 sent a prompt in the pod is another run's (a script's `crush run`) and is never taken; one used
-after that refuses, and so does any new one in an adopted pane. Only a line you send counts:
-not terminal replies, focus reports, or keys that send nothing (Ctrl+L, an erased draft).
+after that refuses, and so does any new one in an adopted pane. Any line you send counts,
+even one cryopod cannot read (a paste, an edited line); a blank Enter, keys that send nothing
+and terminal replies do not.
 
 Crush, cursor-agent, goose, droid, auggie and openhands can switch chats inside one run
 (`/new`, and except for goose `/resume` or `/fork`). cryopod refuses when it sees that: a
@@ -190,6 +191,14 @@ Details: [docs/live-tests.md](docs/live-tests.md).
 - Scheduled tasks Claude creates by itself are not detected, and freezing loses them.
 - Thawing restarts the agent, so MCP servers restart too.
 - Windows is not supported.
+- Two running pods of the same agent in the same folder (the same project for crush and
+  auggie) both refuse to freeze until one of them is frozen, unless the pod was started with a
+  session id. Claude, grok and qwen are not affected (their session id is exact), nor is
+  copilot. A running pod's session can change at any time (`/new`), so cryopod trusts only a
+  frozen pod's session when it decides whose a new session is.
+- Crush, auggie and openhands: if you press Enter on a line that started no session (a slash
+  command, an edited line), a one-shot run of the same agent in that folder afterwards (a
+  script's `crush run`) can be taken as the pod's session while the pod has none of its own.
 - **Not supported:** aider and continue (no resume by id), amp (threads live on Amp's
   servers), kiro (store undocumented), and cline: its interactive mode usually runs the agent in
   a shared background hub process, which keeps the session and its memory when the `cline`

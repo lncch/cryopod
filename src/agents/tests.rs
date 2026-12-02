@@ -1125,6 +1125,11 @@ fn pick_refuses_a_session_another_pod_may_own() {
         id,
         started,
         sid: sid.to_owned(),
+        frozen: false,
+    };
+    let frozen = |id, started, sid: &str| Rival {
+        frozen: true,
+        ..rival(id, started, sid)
     };
     let mut p = pod(None);
     p.rivals = vec![rival(7, t - min, "")];
@@ -1143,11 +1148,20 @@ fn pick_refuses_a_session_another_pod_may_own() {
         ),
         "a pod that claims it owns it"
     );
-    p.rivals = vec![rival(7, t - min, "R"), rival(8, t + min, "")];
+    // review r3 #2: a running pod's sid is only what its last check saw
+    p.rivals = vec![rival(7, t - min, "R")];
+    assert!(
+        matches!(
+            pick(vec![s.clone()], None, &p, by, born, "x"),
+            Err(FindError::Ambiguous(_))
+        ),
+        "a running pod that last showed another session may have moved to it"
+    );
+    p.rivals = vec![frozen(7, t - min, "R"), rival(8, t + min, "")];
     assert_eq!(
         pick(vec![s.clone()], None, &p, by, born, "x").unwrap(),
         Some(s),
-        "a pod with another session, or started after it, does not"
+        "a frozen pod with another session, or a pod started after it, does not"
     );
 }
 

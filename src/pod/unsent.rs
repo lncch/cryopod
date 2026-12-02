@@ -44,7 +44,7 @@ pub(crate) struct Unsent {
     params: Vec<u8>,
     /// Mouse bytes left.
     skip: usize,
-    /// Prompts sent since the last `take_prompted`.
+    /// Lines that may be prompts sent since the last `take_prompted`.
     prompts: usize,
 }
 
@@ -103,9 +103,9 @@ impl Unsent {
         std::mem::take(&mut self.maybe_schedule)
     }
 
-    /// Whether a prompt was sent since the last call: a submitted line whose text is known,
-    /// not blank and not a slash command. A key that sends nothing, a terminal reply, or a line
-    /// whose text is unknown (a recalled history line) is not one. Reset does not clear it.
+    /// Whether a prompt may have been sent since the last call: an Enter on a line not known
+    /// to be blank (its text unknown, a slash command or any text). A blank Enter, a key that
+    /// sends nothing or a terminal reply is not one. Reset does not clear it.
     pub(crate) fn take_prompted(&mut self) -> bool {
         std::mem::take(&mut self.prompts) > 0
     }
@@ -130,8 +130,10 @@ impl Unsent {
         } else {
             String::from_utf8_lossy(&self.line).into_owned()
         };
-        let text = line.trim();
-        if !text.is_empty() && !text.starts_with('/') {
+        // Any line not known to be blank may be a prompt: a pasted or edited one (text
+        // unknown), a slash command, an Alt+key leftover. Too early a first prompt only adds
+        // candidates (refusals); too late would skip the pod's own session.
+        if self.line_dirty || !line.trim().is_empty() {
             self.prompts = self.prompts.saturating_add(1);
         }
         self.sent.push(line);
@@ -395,13 +397,13 @@ mod tests {
         u
     }
 
-    /// A prompt is a submitted line with known, non-empty text that is not a slash command.
-    /// Terminal replies, focus and mouse reports (review r1 #1), and keys that send nothing
-    /// (Ctrl+L, Ctrl+C, Backspace, a draft typed then erased, an empty Enter: review r2 #2) are
-    /// not; nor is a line whose text is unknown (a recalled history line), which leaves the
-    /// first prompt unknown and makes the adapters refuse.
+    /// The first prompt is the first Enter on a line not known to be blank (review r3 #1/#3):
+    /// a line with unknown text (a paste, an arrow edit, a recalled history line), a slash
+    /// command or an Alt+key leftover counts, so the bound is never later than the pod's real
+    /// first prompt. A blank Enter, keys with no Enter, a `\`-continued line, terminal replies,
+    /// focus and mouse reports do not.
     #[test]
-    fn prompts_are_submitted_lines_not_keys_or_replies() {
+    fn first_prompt_is_the_first_enter_on_a_line_not_known_blank() {
         let mut u = Unsent::new();
         for (input, prompted) in [
             (GHOSTTY, false),
@@ -414,9 +416,14 @@ mod tests {
             (b"\r".as_slice(), false),
             (b"draft\x15".as_slice(), false),
             (b"   \r".as_slice(), false),
-            (b"/help\r".as_slice(), false),
-            (b"\x1b[A\r".as_slice(), false),
+            (b"\x1b\x7f\r".as_slice(), false),
             (b"line one\\\r".as_slice(), false),
+            (b"\x03".as_slice(), false),
+            (b"/help\r".as_slice(), true),
+            (b"\x1b[A\r".as_slice(), true),
+            (b"\x1b[200~fix bug\x1b[201~\r".as_slice(), true),
+            (b"fix bg\x1b[Du\r".as_slice(), true),
+            (b"\x1bx\r".as_slice(), true),
             (b"h".as_slice(), false),
             (b"\r".as_slice(), true),
             (b"fix it\x1b[13u".as_slice(), true),

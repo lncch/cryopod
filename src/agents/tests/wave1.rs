@@ -1026,6 +1026,7 @@ fn review_01_hermes_compression_child_is_never_a_fresh_root() {
         id: 1,
         started: now() - 2 * MIN,
         sid: "s-1".into(),
+        frozen: false,
     }];
     assert!(
         hermes().find(&pod2).unwrap().is_none(),

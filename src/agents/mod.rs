@@ -79,6 +79,7 @@ pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32) -> Vec<Rival
             // unknown start: it may predate any session
             started: o.started.map_or(UNIX_EPOCH, SystemTime::from),
             sid: o.sid.clone(),
+            frozen: o.state == "frozen",
         })
         .collect()
 }
@@ -130,6 +131,9 @@ pub(crate) struct Rival {
     pub(crate) started: SystemTime,
     /// The session it already identified as its own; empty when not yet known.
     pub(crate) sid: String,
+    /// Frozen: its session is fixed until it thaws. A running pod's `sid` is only what its
+    /// last check saw.
+    pub(crate) frozen: bool,
 }
 
 impl PodView {
@@ -367,8 +371,9 @@ impl Base {
 /// second pod's chat in the same folder, so this refuses rather than resume the wrong chat.
 /// Without a recorded id, a fresh session is this pod's only when no other pod in the folder
 /// (a rival) could own it: one that started before the session was born (with the same slack
-/// the rival itself would accept, as stores write whole seconds) and does not claim a
-/// different session. A resume by position (`--last`) names no session, so it refuses too.
+/// the rival itself would accept, as stores write whole seconds), unless it is frozen with a
+/// different session. A running rival's sid is only what its last check saw, so it never
+/// excuses it. A resume by position (`--last`) names no session, so it refuses too.
 fn pick<T>(
     mut fresh: Vec<T>,
     recorded: Option<T>,
@@ -403,7 +408,9 @@ fn pick<T>(
     };
     let b = born(&f);
     let owner = pod.rivals.iter().find(|r| {
-        (r.sid.is_empty() || r.sid == id(&f)) && b.is_none_or(|b| born_after(r.started) <= b)
+        // only a frozen pod's sid is fixed; a running one may have moved to this session
+        (!r.frozen || r.sid.is_empty() || r.sid == id(&f))
+            && b.is_none_or(|b| born_after(r.started) <= b)
     });
     if let Some(r) = owner {
         return Err(FindError::Ambiguous(format!(

@@ -792,3 +792,47 @@ that failed before its fix.
 
 Changed expectations: round 1's `typing_is_keys_not_replies_focus_or_mouse` is replaced by the
 round 2 test: a lone key (`h`, Alt+x) no longer counts, an Enter counts only with known text.
+
+### v0.5.0 review round 3 (outside review, Gemini, 2026-12-02; last round)
+
+Five findings; the coordinator set the rule for each. Each fix has a test that failed before it.
+
+1. and 3. **When the first prompt counts** (fixed; rule set by harm). The first prompt is the
+   first Enter on a line not known to be blank: a line with unknown text (a paste, an arrow
+   edit, a recalled history line, Kitty or Alt sequences), a slash command or an Alt+key
+   leftover counts; a blank Enter, keys with no Enter, a `\`-continued line, terminal
+   replies, focus and mouse reports do not. So the bound may be early (more candidates, more
+   refusals) but never later than the pod's real first prompt, which would skip its own
+   session (finding 1: a pasted first prompt did not count, a later plain line set the bound,
+   and a script's session was picked). Known limit: an Enter that started no session, then a
+   one-shot run of the agent in the folder while the pod still has none: the run's session
+   can be taken (README limits). Tests `pod::unsent::tests::first_prompt_is_the_first_enter_on_a_line_not_known_blank`
+   (replaces round 2's `prompts_are_submitted_lines_not_keys_or_replies`) and pod test
+   `crush_pod_unknown_first_prompt_keeps_its_own_session_a_candidate` (paste, then a plain line
+   3 s later past the slack, then a script's session: never the script's).
+2. **A running rival's sid is not trusted** (fixed). `Rival` gains `frozen` (its pod file says
+   `frozen`). In `pick`, a rival that started at or before the session's birth (same
+   `born_after` rule) owns it unless it is frozen with another session. Two running pods of
+   one `pick`-based agent in one folder now both refuse until one is frozen (README limits);
+   claude (no rivals) and the pid-exact agents (grok, qwen, copilot; hermes and kimi when
+   their lease or lock names the session) are not affected. The round-2 sid clearing in
+   `evaluate` became dead (a running pod's sid no longer matters to others) and was removed
+   with its claude-only pod test. Tests: `r3_02_only_a_frozen_rivals_session_is_trusted`
+   (crush, through `rivals()` with awake and frozen pod files) and the changed wave-1 test below.
+4. **Out-of-order gathers** (fixed). Each background gather gets a number (`Loop::gathers`); the
+   loop keeps the newest it acted on (`Loop::applied`). Older tick facts are dropped; an older
+   check or freeze answers "newer facts came in meanwhile; try again" and does not freeze. New
+   test hook `CRYOPOD_TEST_CONTROL_GATHER_DELAY` (delays only check and freeze gathers, like
+   `CRYOPOD_TEST_GATHER_DELAY`). Pod test `stale_freeze_facts_do_not_freeze`.
+5. **Child guard skipped the recorded id** (fixed). auggie and droid's "new forked child"
+   refusal now leaves out the pod's own recorded session, as the older-session check does.
+   Tests `r3_05_auggie_thawed_fork_finds_its_recorded_child`, `r3_05_droid_thawed_fork_finds_its_recorded_child`.
+
+Changed expectations:
+- `agents::tests::pick_refuses_a_session_another_pod_may_own` (wave 1): a running rival that
+  last showed another session ("R") now refuses (was: taken); a frozen rival with "R" and a
+  rival started after the session still do not refuse.
+- Round 2's prompt test became round 3's: `/help` + Enter and a recalled history line + Enter
+  now count as the first prompt (were: not).
+- Round 2's pod test `pod_file_stops_claiming_a_session_it_no_longer_finds` is removed with the
+  code it tested.

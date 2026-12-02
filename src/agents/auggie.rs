@@ -290,7 +290,10 @@ impl Agent for Auggie {
             )));
         }
         if !has_flag(&pod.args, &["--fork"]) {
-            if let Some(c) = all.iter().find(|x| is_new(x) && x.child) {
+            if let Some(c) = all
+                .iter()
+                .find(|x| is_new(x) && x.child && x.id != recorded)
+            {
                 return Err(FindError::Ambiguous(format!(
                     "auggie session {} was forked off in this project since this pod started; cryopod cannot tell which session this pod has open",
                     c.id

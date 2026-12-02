@@ -60,12 +60,19 @@ pub(super) enum Event {
 pub(super) struct Facts {
     /// The agent run it describes.
     generation: u64,
+    /// The gather's number: one started earlier can finish later, and is then stale.
+    seq: u64,
     /// `Err`: the process table could not be read.
     found: io::Result<(Table, Result<Option<Info>, FindError>)>,
 }
 
 /// Touches no loop state, so it can run on any thread.
-fn gather(agent: &dyn Agent, p: &Pod, generation: u64, prompted: Option<SystemTime>) -> Facts {
+fn gather(
+    agent: &dyn Agent,
+    p: &Pod,
+    (generation, seq): (u64, u64),
+    prompted: Option<SystemTime>,
+) -> Facts {
     let found = procs::snapshot_for_pod(&agents::names()).map(|t| {
         let view = PodView {
             child: p.child,
@@ -87,7 +94,11 @@ fn gather(agent: &dyn Agent, p: &Pod, generation: u64, prompted: Option<SystemTi
         let info = agent.find(&view);
         (t, info)
     });
-    Facts { generation, found }
+    Facts {
+        generation,
+        seq,
+        found,
+    }
 }
 
 /// A freeze whose SIGTERM outlived the wait: if the agent exits within 2 x the wait and the user
@@ -115,6 +126,8 @@ pub(super) struct Settings {
     pub(super) test_panic: bool,
     /// Test hook: each background check waits this long first (a slow session store).
     pub(super) test_gather_delay: Duration,
+    /// Test hook: a further delay for the gathers of check and freeze requests only.
+    pub(super) test_control_gather_delay: Duration,
 }
 
 /// All pod state. Only the thread running [`Loop::run`] touches it.
@@ -142,6 +155,10 @@ pub(super) struct Loop {
     pending: Option<Pending>,
     /// Tick checks read ps and the session store off the loop, so keys never wait on them.
     gathering: bool,
+    /// Gathers started so far; each gets the next number.
+    gathers: u64,
+    /// The newest gather whose facts were acted on.
+    applied: u64,
     last_gather: Option<Instant>,
 }
 
@@ -190,6 +207,8 @@ impl Loop {
             q: None,
             pending: None,
             gathering: false,
+            gathers: 0,
+            applied: 0,
             last_gather: None,
         }
     }
@@ -536,16 +555,9 @@ impl Loop {
         let idle_ref = safety::idle_ref(&input);
         let known = info.as_ref().is_some_and(|i| i.busy_known);
         self.p.idle_since = (idle_ref != UNIX_EPOCH || !known).then(|| screen::local(idle_ref));
-        match &info {
-            Some(i) => {
-                self.p.sid.clone_from(&i.sid);
-                self.p.title = screen::printable(&i.title);
-            }
-            // The running agent's session is no longer known (it moved to a chat cryopod cannot
-            // name): stop claiming the old one, so other pods count this one as a possible
-            // owner of any new session. A frozen pod never gets here.
-            None if self.cur.is_some() && f.generation == self.generation => self.p.sid.clear(),
-            None => {}
+        if let Some(i) = &info {
+            self.p.sid.clone_from(&i.sid);
+            self.p.title = screen::printable(&i.title);
         }
         (why, info)
     }
@@ -660,13 +672,18 @@ impl Loop {
     /// Reads ps and the session store on another thread, so keys never wait on them (a Codex
     /// store lock or `opencode session list` can take seconds). The facts come back as an
     /// event: for a tick, or for the control request `reply` carries.
-    fn gather_in_background(&self, control: Option<(Request, Sender<Reply>)>) {
+    fn gather_in_background(&mut self, control: Option<(Request, Sender<Reply>)>) {
+        self.gathers += 1;
         let (agent, p, generation) = (Arc::clone(&self.agent), self.p.clone(), self.generation);
-        let prompted = self.first_prompt;
-        let (tx, delay) = (self.sinks.events.clone(), self.set.test_gather_delay);
+        let (prompted, seq) = (self.first_prompt, self.gathers);
+        let mut delay = self.set.test_gather_delay;
+        if control.is_some() {
+            delay = delay.saturating_add(self.set.test_control_gather_delay);
+        }
+        let tx = self.sinks.events.clone();
         thread::spawn(move || {
             thread::sleep(delay);
-            let f = gather(&*agent, &p, generation, prompted);
+            let f = gather(&*agent, &p, (generation, seq), prompted);
             let _ = tx.send(match control {
                 None => Event::Facts(f),
                 Some((req, reply)) => Event::ControlFacts(req, reply, f),
@@ -678,6 +695,10 @@ impl Loop {
         if f.generation != self.generation || self.cur.is_none() {
             return; // the agent changed meanwhile
         }
+        if f.seq <= self.applied {
+            return; // a newer gather was acted on already
+        }
+        self.applied = f.seq;
         if self.set.cfg.idle_minutes > 0.0 {
             let idle = secs(self.set.cfg.idle_minutes * 60.0);
             self.freeze_with(f, idle, Force::No, 0);
@@ -702,6 +723,10 @@ impl Loop {
         if f.generation != self.generation {
             return fail("the agent restarted meanwhile; try again".into(), &self.p);
         }
+        if f.seq <= self.applied {
+            return fail("newer facts came in meanwhile; try again".into(), &self.p);
+        }
+        self.applied = f.seq;
         let min_idle = secs(r.min_idle_seconds);
         let force = if r.force { Force::Yes } else { Force::No };
         // a manual freeze still waits for the agent to exit; it ends in a frozen screen

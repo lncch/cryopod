@@ -1077,45 +1077,6 @@ fn crush_pod_terminal_replies_are_not_a_first_key() {
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
 
-/// Review r2 #4: a running pod whose check no longer finds its session (it moved to a chat
-/// cryopod cannot name) stops claiming its old session id in its pod file, so other pods count
-/// it as a possible owner of any new session.
-#[test]
-fn pod_file_stops_claiming_a_session_it_no_longer_finds() {
-    let s = Scratch::new();
-    let pty = Pty::new();
-    let mut cmd = s.cmd(&["run", "claude"]);
-    cmd.env("CRYOPOD_TICK", "200ms");
-    let mut child = pty.spawn(cmd);
-    pty.wait_for("READY");
-    let id = pod_id(&s, &child);
-    let file = s.dir.join("state/pods").join(format!("{id}.json"));
-    let sid = || -> String {
-        let pod: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&file).unwrap_or_default())
-                .unwrap_or_default();
-        pod["sid"].as_str().unwrap_or_default().to_owned()
-    };
-    let deadline = Instant::now() + WAIT;
-    while sid().is_empty() {
-        assert!(Instant::now() < deadline, "the pod never found its session");
-        thread::sleep(Duration::from_millis(50));
-    }
-    let agent = logged(&s.first_log_line(), "pid");
-    fs::remove_file(s.dir.join("claude/sessions").join(format!("{agent}.json"))).unwrap();
-    let deadline = Instant::now() + WAIT;
-    while !sid().is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the pod file still claims {}",
-            sid()
-        );
-        thread::sleep(Duration::from_millis(50));
-    }
-    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
-    assert_eq!(wait_exit(&mut child).code(), Some(143));
-}
-
 /// Review r2 #2: keys that send no prompt (Ctrl+L, a draft typed then erased, an empty
 /// Enter) are not the first prompt: a script's session born after them is still not taken.
 #[test]
@@ -1152,6 +1113,77 @@ fn crush_pod_keys_without_a_prompt_are_not_a_first_prompt() {
         out.contains("session id") && !out.contains("frozen"),
         "froze into another run's session: {out}"
     );
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// Review r3 #1: a first prompt whose text cryopod cannot see (a paste) still sets the first
+/// prompt, so the pod's own session is a candidate: with a script's session born later, the
+/// pod refuses or keeps its own, never the script's.
+#[test]
+fn crush_pod_unknown_first_prompt_keeps_its_own_session_a_candidate() {
+    let s = Scratch::new();
+    let proj = s.dir.join("proj");
+    fs::create_dir_all(proj.join(".crush")).unwrap();
+    let db = rusqlite::Connection::open(proj.join(".crush/crush.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, title TEXT NOT NULL,
+         message_count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+    )
+    .unwrap();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "crush"]);
+    cmd.current_dir(&proj);
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let mut keys = pty.master.try_clone().unwrap();
+    keys.write_all(b"\x1b[200~fix bug\x1b[201~\r").unwrap();
+    s.wait_log("fix bug");
+    // the pod's own session, from that pasted prompt
+    db.execute(
+        "INSERT INTO sessions VALUES ('11111111-1111-4111-8111-111111111111', NULL, 'mine', 2,
+         strftime('%s','now'), strftime('%s','now'))",
+        [],
+    )
+    .unwrap();
+    // past the 2 s slack, a plain line (say, a cancelled second prompt) writes nothing
+    thread::sleep(Duration::from_secs(3));
+    keys.write_all(b"check tests\r").unwrap();
+    s.wait_log("check tests");
+    db.execute(
+        "INSERT INTO sessions VALUES ('22222222-2222-4222-8222-222222222222', NULL, 'script', 2,
+         strftime('%s','now'), strftime('%s','now'))",
+        [],
+    )
+    .unwrap();
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(
+        !out.contains("(script)"),
+        "froze into the script's session: {out}"
+    );
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// Review r3 #4: facts from a gather that started before a newer one finished are stale. A
+/// freeze whose facts land after a newer tick's answers "try again" and does not freeze.
+#[test]
+fn stale_freeze_facts_do_not_freeze() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    cmd.env("CRYOPOD_TICK", "200ms")
+        .env("CRYOPOD_TEST_CONTROL_GATHER_DELAY", "1500ms");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(
+        out.contains("try again") && !out.contains("frozen"),
+        "froze on stale facts: {out}"
+    );
+    assert_eq!(starts(&s), 1, "the agent was restarted");
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
