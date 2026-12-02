@@ -1160,7 +1160,7 @@ fn crush_pod_unknown_first_prompt_keeps_its_own_session_a_candidate() {
     let id = pod_id(&s, &child);
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(
-        out.contains("session id: ambiguous") && !out.contains("frozen"),
+        out.contains("2 crush sessions started") && !out.contains("frozen"),
         "froze into the script's session: {out}"
     );
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
@@ -1185,6 +1185,49 @@ fn stale_freeze_facts_do_not_freeze() {
         "froze on stale facts: {out}"
     );
     assert_eq!(starts(&s), 1, "the agent was restarted");
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// Review r5 #4: the positive case. A prompt sent in the pod opens the gate; the session crush
+/// writes for it afterwards is the pod's, and the freeze names it.
+#[test]
+fn crush_pod_freezes_into_the_session_of_its_prompt() {
+    let s = Scratch::new();
+    let proj = s.dir.join("proj");
+    fs::create_dir_all(proj.join(".crush")).unwrap();
+    let db = rusqlite::Connection::open(proj.join(".crush/crush.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, title TEXT NOT NULL,
+         message_count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+    )
+    .unwrap();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "crush"]);
+    cmd.current_dir(&proj);
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    pty.master
+        .try_clone()
+        .unwrap()
+        .write_all(b"fix the bug\r")
+        .unwrap();
+    s.wait_log("fix the bug");
+    db.execute(
+        "INSERT INTO sessions VALUES ('11111111-1111-4111-8111-111111111111', NULL, 'mine', 2,
+         strftime('%s','now'), strftime('%s','now'))",
+        [],
+    )
+    .unwrap();
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen") && out.contains("(mine)"), "{out}");
+    pty.wait_for("Press any key to thaw");
+    let pod: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(s.dir.join("state/pods").join(format!("{id}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pod["sid"], "11111111-1111-4111-8111-111111111111", "{pod}");
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }

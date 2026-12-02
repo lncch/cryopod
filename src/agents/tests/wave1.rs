@@ -16,7 +16,6 @@ use super::super::opencode::OpenCode;
 use super::super::qwen::Qwen;
 use super::super::{Agent, FindError, Info, PodView};
 use super::{now, pod, strings, write};
-use crate::procs::Table;
 use crate::testutil::TempDir;
 
 const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";
@@ -1558,7 +1557,7 @@ fn r3_01_hermes_pod_with_in_is_a_rival_in_every_folder() {
         pod(3, "/w", &["--in=/x"], t),
         pod(4, "/w", &[], t),
     ];
-    let ids: Vec<i32> = super::super::rivals(&pods, "hermes", "/other", 1, &Table::default())
+    let ids: Vec<i32> = super::super::rivals(&pods, "hermes", "/other", 1)
         .iter()
         .map(|r| r.id)
         .collect();
@@ -1585,7 +1584,7 @@ fn r3_01_hermes_pod_with_in_is_a_rival_in_every_folder() {
     );
     let b = PodView {
         cwd: "/other".into(),
-        rivals: super::super::rivals(&pods, "hermes", "/other", 1, &Table::default()),
+        rivals: super::super::rivals(&pods, "hermes", "/other", 1),
         ..pod_of(&home, 4242)
     };
     assert!(ambiguous(&hermes().find(&b)), "pod B took pod A's session");

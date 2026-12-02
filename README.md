@@ -197,6 +197,12 @@ Details: [docs/live-tests.md](docs/live-tests.md).
   session id. Claude, grok and qwen are not affected (their session id is exact), nor is
   copilot. A running pod's session can change at any time (`/new`), so cryopod trusts only a
   frozen pod's session when it decides whose a new session is.
+- A pod killed without cleanup (`kill -9`, a crash, a power cut) leaves its file, and if its
+  pid is later reused by another program, `cryopod list` still shows it and it keeps counting
+  as a pod in its folder, so freezes there refuse. cryopod cannot prove from the process list
+  that the pid is not a pod. Remove the file to clear it:
+  `rm ~/.local/state/cryopod/pods/<pid>.json` (or under `$XDG_STATE_HOME/cryopod` or
+  `$CRYOPOD_STATE` when set).
 - Crush, auggie and openhands: once you press Enter on a line you typed into, even if that made
   no session (a slash command, a cancelled prompt), a one-shot run of the same agent in that
   folder afterwards (a script's `crush run`) can be taken as the pod's session while the pod

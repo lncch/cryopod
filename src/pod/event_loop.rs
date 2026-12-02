@@ -87,7 +87,6 @@ fn gather(
                 agent.name(),
                 &p.cwd,
                 p.id,
-                &t,
             ),
             unknown_resume: agent.resumes_unnamed(&p.args),
             prompt_since,

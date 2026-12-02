@@ -137,6 +137,21 @@ impl Unsent {
         self.line_dirty = true;
     }
 
+    /// Every Enter key, raw or as a Kitty or modifyOtherKeys sequence: it may send a prompt
+    /// unless the line is pristine, whatever the tracker makes of the line.
+    fn enter_key(&mut self) {
+        self.gate_unless_pristine();
+        self.key();
+        self.enter();
+    }
+
+    /// The one gate rule: an Enter on a line with any key fed since the last reset or submit.
+    fn gate_unless_pristine(&mut self) {
+        if self.line_keys > 0 {
+            self.gate = self.gate.saturating_add(1);
+        }
+    }
+
     fn enter(&mut self) {
         // `\` then Enter adds a line in the prompt (Claude Code); it sends nothing.
         if self.line.last() == Some(&b'\\') {
@@ -174,10 +189,9 @@ impl Unsent {
 
     pub(crate) fn feed(&mut self, bytes: &[u8]) {
         for &c in bytes {
-            // An Enter on a line that is not pristine may send a prompt, whatever the parser
-            // makes of the line (a `\` continuation, a truncated line, an Alt+key leftover).
-            let pristine = self.line_keys == 0 && self.state == State::Ground;
-            if matches!(c, b'\r' | b'\n') && self.state != State::Mouse && !pristine {
+            // An Enter byte while a sequence is open (Alt+Enter, inside a string) is never on a
+            // pristine line; in the ground state `ground` judges it.
+            if matches!(c, b'\r' | b'\n') && !matches!(self.state, State::Ground | State::Mouse) {
                 self.gate = self.gate.saturating_add(1);
             }
             match self.state {
@@ -262,13 +276,18 @@ impl Unsent {
     }
 
     fn ground(&mut self, c: u8) {
+        match c {
+            b'\r' => return self.enter_key(),
+            // Ctrl+J: a line break in the prompt, judged like an Enter for the gate
+            b'\n' => self.gate_unless_pristine(),
+            _ => {}
+        }
         // outside an escape sequence every byte is a key (replies all start with ESC)
         if c != 0x1b {
             self.key();
         }
         match c {
             0x1b => self.state = State::Esc,
-            b'\r' => self.enter(),
             0x03 => self.reset(),
             // Ctrl+U clears the cursor's line only: the whole draft just when it is one known
             // line with the cursor at its end.
@@ -317,14 +336,14 @@ impl Unsent {
             b'm' if first != Some(b'<') => self.unknown(),
             b'c' if !matches!(first, Some(b'?' | b'>')) => self.unknown(),
             b'u' => match p {
-                b"13" | b"13;1" => self.enter(),
+                b"13" | b"13;1" => self.enter_key(),
                 b"99;5" => self.reset(),
                 _ if first == Some(b'?') => {}
                 _ => self.unknown(),
             },
             b'~' => {
                 if p == b"27;1;13" {
-                    self.enter();
+                    self.enter_key();
                 } else {
                     self.unknown();
                 }
@@ -454,6 +473,14 @@ mod tests {
             (b"\x1b[13;129u", true, true),
             (b"\x1bOM", true, true),
             (b"hi\r", true, true),
+            // review r5 #3: the Enters the tracker knows (Kitty, modifyOtherKeys) too
+            (b"hi\x1b[13u", true, true),
+            (b"hi\x1b[13;1u", true, true),
+            (b"hi\x1b[27;1;13~", true, true),
+            (b"fix C:\\\x1b[13u", true, true),
+            (b"\x1b[13u", true, false),
+            (b"\x1b[13;1u", true, false),
+            (b"\x1b[27;1;13~", true, false),
         ];
         for (input, keyed, gate) in cases {
             let mut u = Unsent::new();

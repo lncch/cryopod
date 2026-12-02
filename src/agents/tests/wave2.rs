@@ -20,7 +20,6 @@ use super::super::goose::Goose;
 use super::super::openhands::OpenHands;
 use super::super::{is_uuid, names, new, new_uuid, rivals, Agent, FindError, Info, PodView, Rival};
 use super::{now, pod, strings, write};
-use crate::procs::Table;
 use crate::testutil::{env_lock, TempDir};
 
 const MIN: Duration = Duration::from_secs(60);
@@ -84,7 +83,7 @@ fn rivals_share_a_project_store() {
         ..crate::state::Pod::default()
     };
     let ids = |pods: &[crate::state::Pod], agent: &str, cwd: &str| -> Vec<i32> {
-        rivals(pods, agent, &format!("{r}/{cwd}"), 1, &Table::default())
+        rivals(pods, agent, &format!("{r}/{cwd}"), 1)
             .iter()
             .map(|x| x.id)
             .collect()
@@ -768,54 +767,37 @@ fn r3_02_only_a_frozen_rivals_session_is_trusted() {
         ..crate::state::Pod::default()
     };
     let mut p = crush_pod(&proj);
-    p.rivals = rivals(&[rival("awake")], "crush", &proj, 1, &Table::default());
+    p.rivals = rivals(&[rival("awake")], "crush", &proj, 1);
     assert!(
         ambiguous(&crush().find(&p)),
         "trusted a running rival's old sid"
     );
-    p.rivals = rivals(&[rival("frozen")], "crush", &proj, 1, &Table::default());
+    p.rivals = rivals(&[rival("frozen")], "crush", &proj, 1);
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U2);
 }
 
-/// Review r4 #3: a pod file left by a pod that died without cleanup, whose pid now belongs to
-/// another process (here a `sleep` that started after the file's agent run), is no rival. The
-/// pod process always starts before its agent run, so a process that started well after the
-/// file's `started` is not that pod.
+/// Review r5 #1/#2: cryopod cannot tell from the process table that a pid is not a pod (a pod
+/// shows its agent's name, and its binary may be a renamed copy), so a pod file whose pid is
+/// now another process still counts as a rival: refusing is the safe side (README limits).
 #[test]
-fn r4_03_a_reused_pid_is_no_rival() {
+fn r5_01_a_stale_pod_file_still_counts_as_a_rival() {
     let mut sleep = std::process::Command::new("sleep")
         .arg("30")
         .spawn()
         .unwrap();
     let pid = i32::try_from(sleep.id()).unwrap();
-    let table = crate::procs::snapshot().unwrap();
-    let file = |started: SystemTime| crate::state::Pod {
+    let stale = crate::state::Pod {
         id: pid,
         agent: "crush".into(),
         cwd: "/w".into(),
         state: "awake".into(),
-        started: Some(started.into()),
+        started: Some((now() - MIN * 60).into()),
         ..crate::state::Pod::default()
     };
-    let ghost = rivals(&[file(now() - MIN * 60)], "crush", "/w", 1, &table);
-    // a live pod's process started before its agent run: still a rival
-    let live = rivals(&[file(SystemTime::now() + MIN)], "crush", "/w", 1, &table);
-    // not in the process table (cannot be inspected): kept, the side that refuses
-    let unseen = rivals(
-        &[file(now() - MIN * 60)],
-        "crush",
-        "/w",
-        1,
-        &Table::default(),
-    );
+    let got = rivals(&[stale], "crush", "/w", 1);
     let _ = sleep.kill();
     let _ = sleep.wait();
-    assert!(
-        ghost.is_empty(),
-        "a reused pid counted as a rival: {ghost:?}"
-    );
-    assert_eq!(live.len(), 1, "a live pod was dropped");
-    assert_eq!(unseen.len(), 1, "an uninspectable pod was dropped");
+    assert_eq!(got.len(), 1, "a pod file was dropped on a guess: {got:?}");
 }
 
 #[test]

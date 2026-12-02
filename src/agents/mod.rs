@@ -34,7 +34,6 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 
 use crate::help::{self, Help};
-use crate::procs::Table;
 use crate::state::Pod;
 
 /// What an adapter may know about the pod.
@@ -65,9 +64,10 @@ pub(crate) struct PodView {
 /// exact, so its pods need none. Crush and auggie keep sessions per project (the nearest
 /// `.crush`, the git root), so a pod anywhere in the same project is a rival. A pod started
 /// with a flag that moves its folder or store (`hermes --in DIR`, `crush -D DIR`) works where
-/// its pod file does not say, so it counts in every folder. A file whose pid `table` shows was
-/// reused (a pod that died without cleanup) is none.
-pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32, table: &Table) -> Vec<Rival> {
+/// its pod file does not say, so it counts in every folder. The file of a pod killed without
+/// cleanup whose pid now runs something else counts too: the process table cannot prove that
+/// a pid is not a pod (a pod shows its agent's name; its binary may be a renamed copy).
+pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32) -> Vec<Rival> {
     if agent == "claude" {
         return Vec::new();
     }
@@ -75,10 +75,7 @@ pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32, table: &Tabl
     pods.iter()
         .filter(|o| {
             let elsewhere = has_flag(&o.args, elsewhere_flags(agent));
-            o.id != me
-                && o.agent == agent
-                && (elsewhere || scope(agent, &o.cwd) == here)
-                && !reused(o, table)
+            o.id != me && o.agent == agent && (elsewhere || scope(agent, &o.cwd) == here)
         })
         .map(|o| Rival {
             id: o.id,
@@ -88,22 +85,6 @@ pub(crate) fn rivals(pods: &[Pod], agent: &str, cwd: &str, me: i32, table: &Tabl
             frozen: o.state == "frozen",
         })
         .collect()
-}
-
-/// How much later than a pod file's agent run its pid's process may have started and still be
-/// that pod: `ps` gives whole seconds, and the clock may be stepped meanwhile.
-const REUSE_SLACK: Duration = Duration::from_secs(60);
-
-/// A pod process always starts before its agent run, so a live pid whose process started well
-/// after the pod file's `started` was reused: the file is a dead pod's (killed, or a reboot),
-/// not a rival. A pid `ps` did not list (another user's, hidden) cannot be inspected and stays
-/// a rival: the side that refuses.
-fn reused(o: &Pod, table: &Table) -> bool {
-    let (Some(proc_start), Some(started)) = (crate::procs::start_time(table, o.id), o.started)
-    else {
-        return false;
-    };
-    proc_start > SystemTime::from(started) + REUSE_SLACK
 }
 
 /// The flags after which `agent` works in, or keeps its sessions in, another folder than the

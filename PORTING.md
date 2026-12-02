@@ -889,3 +889,44 @@ Changed expectations:
   `\r`: under the new rule an Enter after keys opens the gate (that case is the known limit).
 - `rivals()` takes the process table; the wave-1 and wave-2 test calls pass an empty one
   (nothing inspectable: every pod stays, as before).
+
+### v0.5.0 review round 5 (outside review, Gemini, 2026-12-02)
+
+Four findings, all in round 4's code. Each fixed one has a test that failed before its fix.
+
+1. and 2. **Ghost detection by time** (removed). `reused()` judged a pid reused when its
+   process started more than 60 s after the pod file's `started`. That arithmetic mixes clocks:
+   Linux `etime` is boot-time based, so a wall clock stepped forward by more than 60 s (an NTP
+   step, a VM resuming after the host slept) made every live rival look reused; and
+   `procs::start_time` subtracts a snapshot's `elapsed` from the current time, so a table older
+   than 60 s (adopt keeps one snapshot across slow panes) did the same. Dropping a live rival
+   can pick its session, so no wall-clock rule stays. No identity rule is sound either: a pod
+   shows its agent's name in `ps` (it sets argv[0]), and the file it was started from
+   (`procs::exec_path`: the exec path recorded at start on macOS, `/proc/<pid>/exe` on Linux)
+   may be a renamed copy, so "not named cryopod" proves nothing. Ghost detection is gone:
+   `REUSE_SLACK`, `reused()` and the `rivals()` process-table parameter are removed
+   (`procs::start_time` stays: adopt uses it for a pane's start). Limit in README, with how to
+   clear it: a killed pod's file whose pid was reused counts as a pod in its folder until the
+   file is removed. (An idea not taken: a connect to the pod file's socket that is refused
+   would show no pod listens, but macOS also refuses when a listener's queue is full, so even
+   that can drop a live pod.) Test `r5_01_a_stale_pod_file_still_counts_as_a_rival` (replaces
+   `r4_03_a_reused_pid_is_no_rival`).
+3. **Known Enter sequences skipped the gate** (fixed). `\x1b[13u`, `\x1b[13;1u` and
+   `\x1b[27;1;13~` called `enter()` directly, so a crush, auggie or openhands pod in a terminal
+   using the Kitty keyboard protocol or modifyOtherKeys never opened the gate. Every Enter key
+   now goes through `Unsent::enter_key`, and the one rule (`gate_unless_pristine`: a key fed
+   since the last reset or submit) lives in one place; `enter()` has no other caller. Ctrl+J
+   uses the same rule; an Enter byte while a sequence is open (Alt+Enter, inside a string)
+   still always opens it. Cases added to `pod::unsent::tests::first_key_and_the_prompt_gate`:
+   `hi\x1b[13u`, `hi\x1b[13;1u`, `hi\x1b[27;1;13~`, `fix C:\\\x1b[13u` open the gate; the
+   same three sequences on a pristine line do not.
+4. **Tests that did not prove their claim** (fixed). New pod test
+   `crush_pod_freezes_into_the_session_of_its_prompt`: a prompt sent in the pod, then the
+   pod's session in the store; `freeze --force` freezes into it, names it ("(mine)") and the pod
+   file records its id. `crush_pod_unknown_first_prompt_keeps_its_own_session_a_candidate` now
+   asserts the exact refusal "2 crush sessions started". Both were checked by making
+   `take_may_send` always false: both then failed; the code was restored.
+
+Changed expectations: `r4_03_a_reused_pid_is_no_rival` is replaced by
+`r5_01_a_stale_pod_file_still_counts_as_a_rival` (the opposite outcome, by decision); the wave-1
+and wave-2 `rivals()` calls lose the table argument again.
