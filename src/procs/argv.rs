@@ -8,12 +8,19 @@ use std::time::Duration;
 
 use super::Proc;
 
-/// Reads `ps` etime: `[[dd-]hh:]mm:ss`.
+/// More days than any process has run. Linux procps prints a wrapped negative number here
+/// (`441077234-00:18:40`) for a process whose start is a tick ahead of its clock read.
+const WRAPPED_DAYS: u64 = 100 * 365;
+
+/// Reads `ps` etime: `[[dd-]hh:]mm:ss`. A wrapped value means the process just started.
 pub(super) fn parse_etime(s: &str) -> Option<Duration> {
     let (days, rest) = match s.split_once('-') {
         Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
         None => (0, s),
     };
+    if days > WRAPPED_DAYS {
+        return Some(Duration::ZERO);
+    }
     let mut secs: u64 = 0;
     for field in rest.split(':') {
         secs = secs.checked_mul(60)?.checked_add(field.parse().ok()?)?;
@@ -172,6 +179,8 @@ mod tests {
             ("1-02:03:04", Duration::from_secs(26 * 3600 + 3 * 60 + 4)),
             ("05:06", Duration::from_secs(5 * 60 + 6)),
             ("00:07", Duration::from_secs(7)),
+            // procps, for a process whose start is a tick ahead of its clock read
+            ("441077234-00:18:40", Duration::ZERO),
         ] {
             assert_eq!(parse_etime(input), Some(want), "{input}");
         }
