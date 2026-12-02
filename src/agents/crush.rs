@@ -7,10 +7,11 @@
 use std::collections::HashSet;
 use std::env;
 use std::path::Path;
+use std::time::Duration;
 
 use super::{
     after_first_key, born_after, elsewhere_flags, has_flag, is_uuid, named, open_ro, pick, rows,
-    scope, unix_ms, Agent, Base, FindError, Info, Named, PodView, Row,
+    scope, Agent, Base, FindError, Info, Named, PodView, Row,
 };
 use crate::help::{self, Positionals};
 
@@ -84,12 +85,18 @@ impl Agent for Crush {
             .into_iter()
             .filter(|r| r.str("parent_session_id").is_empty())
             .collect();
-        let floor = unix_ms(born_after(pod.started)) / 1000;
         let recorded = pod.recorded_id();
         // An older session used since the pod started: the TUI may have switched to it, or
         // another crush runs it; either way the pod's open session is unknown.
+        // The same instant as the "born since the start" bound. A whole-second `updated_at`
+        // may be up to a second behind the real write, so it counts if that second reaches it.
+        let floor = born_after(pod.started);
+        let used = |r: &Row| {
+            r.secs("updated_at")
+                .is_some_and(|u| u + Duration::from_secs(1) > floor)
+        };
         if let Some(old) = top.iter().find(|r| {
-            r.num("created_at") < floor && r.num("updated_at") >= floor && r.str("id") != recorded
+            r.secs("created_at").is_none_or(|b| b < floor) && used(r) && r.str("id") != recorded
         }) {
             return Err(FindError::Ambiguous(format!(
                 "crush session {} in this project was used since this pod started (a session switch, or another crush); cryopod cannot tell which session this pod has open",
@@ -101,11 +108,11 @@ impl Agent for Crush {
             .find(|r| !recorded.is_empty() && r.str("id") == recorded)
             .cloned();
         let born = |r: &Row| r.secs("created_at");
-        // crush writes a row on the first prompt: one from before any key is another run's
+        // crush writes a row on the first prompt: one from before the first prompt is another run's
         let fresh = after_first_key(
             &top,
             pod,
-            pod.typed_since(),
+            pod.prompted_since(),
             |r| r.str("id"),
             born,
             |r| r.secs("updated_at"),

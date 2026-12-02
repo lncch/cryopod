@@ -171,7 +171,7 @@ fn pane_view(adapter: &dyn Agent, pane: &Pane, table: &Table, args: &[String]) -
         ),
         unknown_resume: adapter.resumes_unnamed(args),
         // what was typed before cryopod adopted the pane is unknown
-        typed: None,
+        prompted: None,
         args: args.to_vec(),
     }
 }

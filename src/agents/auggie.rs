@@ -301,16 +301,18 @@ impl Agent for Auggie {
             .iter()
             .find(|x| !recorded.is_empty() && x.id == recorded)
             .cloned();
-        // written after the first reply: one from before any key (or a first prompt) is
-        // another run's
-        let prompt = !help::positionals(&pod.args, &self.0.help(&[]).flags).is_empty();
-        let typed = prompt
+        // Written after the first reply: one from before the first prompt is another run's.
+        // A first prompt in the args counts from the start, and so does `--fork`, whose file
+        // auggie writes when it starts (`forkFrom`).
+        let prompt = !help::positionals(&pod.args, &self.0.help(&[]).flags).is_empty()
+            || has_flag(&pod.args, &["--fork"]);
+        let since = prompt
             .then(|| born_after(pod.started))
-            .or_else(|| pod.typed_since());
+            .or_else(|| pod.prompted_since());
         let fresh = after_first_key(
             &all,
             pod,
-            typed,
+            since,
             |x| &x.id,
             |x| x.born,
             |x| x.written,

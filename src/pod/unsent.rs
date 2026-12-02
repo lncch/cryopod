@@ -44,8 +44,8 @@ pub(crate) struct Unsent {
     params: Vec<u8>,
     /// Mouse bytes left.
     skip: usize,
-    /// Keys typed since the last `take_typed`.
-    typed: usize,
+    /// Prompts sent since the last `take_prompted`.
+    prompts: usize,
 }
 
 impl Unsent {
@@ -61,7 +61,7 @@ impl Unsent {
             state: State::Ground,
             params: Vec::new(),
             skip: 0,
-            typed: 0,
+            prompts: 0,
         }
     }
 
@@ -103,10 +103,11 @@ impl Unsent {
         std::mem::take(&mut self.maybe_schedule)
     }
 
-    /// Whether a person typed since the last call: a key or a submitted line, not a terminal
-    /// reply, focus report or mouse report. Reset does not clear it.
-    pub(crate) fn take_typed(&mut self) -> bool {
-        std::mem::take(&mut self.typed) > 0
+    /// Whether a prompt was sent since the last call: a submitted line whose text is known,
+    /// not blank and not a slash command. A key that sends nothing, a terminal reply, or a line
+    /// whose text is unknown (a recalled history line) is not one. Reset does not clear it.
+    pub(crate) fn take_prompted(&mut self) -> bool {
+        std::mem::take(&mut self.prompts) > 0
     }
 
     fn unknown(&mut self) {
@@ -115,7 +116,6 @@ impl Unsent {
     }
 
     fn enter(&mut self) {
-        self.typed = self.typed.saturating_add(1);
         // `\` then Enter adds a line in the prompt (Claude Code); it sends nothing.
         if self.line.last() == Some(&b'\\') {
             self.line.pop();
@@ -130,6 +130,10 @@ impl Unsent {
         } else {
             String::from_utf8_lossy(&self.line).into_owned()
         };
+        let text = line.trim();
+        if !text.is_empty() && !text.starts_with('/') {
+            self.prompts = self.prompts.saturating_add(1);
+        }
         self.sent.push(line);
         self.reset();
     }
@@ -234,10 +238,6 @@ impl Unsent {
     }
 
     fn ground(&mut self, c: u8) {
-        // outside an escape sequence every byte is a key (replies all start with ESC)
-        if c != 0x1b {
-            self.typed = self.typed.saturating_add(1);
-        }
         match c {
             0x1b => self.state = State::Esc,
             b'\r' => self.enter(),
@@ -395,26 +395,38 @@ mod tests {
         u
     }
 
-    /// Only keys a person types count as typing: terminal replies, focus reports and mouse
-    /// reports do not (the pod's first key, which adapters date new sessions by, comes from it).
+    /// A prompt is a submitted line with known, non-empty text that is not a slash command.
+    /// Terminal replies, focus and mouse reports (review r1 #1), and keys that send nothing
+    /// (Ctrl+L, Ctrl+C, Backspace, a draft typed then erased, an empty Enter: review r2 #2) are
+    /// not; nor is a line whose text is unknown (a recalled history line), which leaves the
+    /// first prompt unknown and makes the adapters refuse.
     #[test]
-    fn typing_is_keys_not_replies_focus_or_mouse() {
+    fn prompts_are_submitted_lines_not_keys_or_replies() {
         let mut u = Unsent::new();
-        for (input, typed) in [
+        for (input, prompted) in [
             (GHOSTTY, false),
             (b"\x1b[I\x1b[O".as_slice(), false),
             (b"\x1b[<0;10;5M\x1b[<0;10;5m".as_slice(), false),
-            (b"h".as_slice(), true),
-            (b"".as_slice(), false),
+            (b"\x0c".as_slice(), false),
+            (b"\x03".as_slice(), false),
+            (b"\x7f".as_slice(), false),
+            (b"a\x7f".as_slice(), false),
+            (b"\r".as_slice(), false),
+            (b"draft\x15".as_slice(), false),
+            (b"   \r".as_slice(), false),
+            (b"/help\r".as_slice(), false),
+            (b"\x1b[A\r".as_slice(), false),
+            (b"line one\\\r".as_slice(), false),
+            (b"h".as_slice(), false),
             (b"\r".as_slice(), true),
-            (b"\x1b[13u".as_slice(), true),
-            (b"\x1bx".as_slice(), true),
+            (b"fix it\x1b[13u".as_slice(), true),
+            (b"".as_slice(), false),
         ] {
             u.feed(input);
-            assert_eq!(u.take_typed(), typed, "{input:?}");
+            assert_eq!(u.take_prompted(), prompted, "{input:?}");
         }
         let mut split = split_feed(GHOSTTY);
-        assert!(!split.take_typed(), "split replies");
+        assert!(!split.take_prompted(), "split replies");
     }
 
     #[test]

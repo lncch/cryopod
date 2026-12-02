@@ -65,7 +65,7 @@ pub(super) struct Facts {
 }
 
 /// Touches no loop state, so it can run on any thread.
-fn gather(agent: &dyn Agent, p: &Pod, generation: u64, typed: Option<SystemTime>) -> Facts {
+fn gather(agent: &dyn Agent, p: &Pod, generation: u64, prompted: Option<SystemTime>) -> Facts {
     let found = procs::snapshot_for_pod(&agents::names()).map(|t| {
         let view = PodView {
             child: p.child,
@@ -82,7 +82,7 @@ fn gather(agent: &dyn Agent, p: &Pod, generation: u64, typed: Option<SystemTime>
                 p.id,
             ),
             unknown_resume: agent.resumes_unnamed(&p.args),
-            typed,
+            prompted,
         };
         let info = agent.find(&view);
         (t, info)
@@ -128,8 +128,8 @@ pub(super) struct Loop {
     generation: u64,
     unsent: Unsent,
     last_key: Option<SystemTime>,
-    /// The first key the user typed into this agent run (reset on every start).
-    first_key: Option<SystemTime>,
+    /// When the user first sent a prompt in this agent run (reset on every start).
+    first_prompt: Option<SystemTime>,
     schedule_pending: bool,
     /// After a thaw, keys wait in `queue` until the agent is ready.
     waking: bool,
@@ -181,7 +181,7 @@ impl Loop {
             generation: 0,
             unsent: Unsent::new(),
             last_key: None,
-            first_key: None,
+            first_prompt: None,
             schedule_pending: false,
             waking: false,
             queue: Vec::new(),
@@ -355,7 +355,7 @@ impl Loop {
         self.p.child = p.pid;
         self.p.started = Some(screen::local(SystemTime::now()));
         self.p.args = args.to_vec();
-        self.first_key = None;
+        self.first_prompt = None;
         self.p.sid.clear();
         self.p.frozen_at = None;
         self.p.resume.clear();
@@ -405,9 +405,9 @@ impl Loop {
             return;
         }
         self.unsent.feed(&b);
-        // terminal replies and focus or mouse reports are not the user's first key
-        if self.unsent.take_typed() {
-            self.first_key.get_or_insert(SystemTime::now());
+        // only a prompt sent counts: not a terminal reply, nor a key that sends nothing
+        if self.unsent.take_prompted() {
+            self.first_prompt.get_or_insert(SystemTime::now());
         }
         for line in self.unsent.take_sent() {
             let s = line.trim();
@@ -536,9 +536,16 @@ impl Loop {
         let idle_ref = safety::idle_ref(&input);
         let known = info.as_ref().is_some_and(|i| i.busy_known);
         self.p.idle_since = (idle_ref != UNIX_EPOCH || !known).then(|| screen::local(idle_ref));
-        if let Some(i) = &info {
-            self.p.sid.clone_from(&i.sid);
-            self.p.title = screen::printable(&i.title);
+        match &info {
+            Some(i) => {
+                self.p.sid.clone_from(&i.sid);
+                self.p.title = screen::printable(&i.title);
+            }
+            // The running agent's session is no longer known (it moved to a chat cryopod cannot
+            // name): stop claiming the old one, so other pods count this one as a possible
+            // owner of any new session. A frozen pod never gets here.
+            None if self.cur.is_some() && f.generation == self.generation => self.p.sid.clear(),
+            None => {}
         }
         (why, info)
     }
@@ -655,11 +662,11 @@ impl Loop {
     /// event: for a tick, or for the control request `reply` carries.
     fn gather_in_background(&self, control: Option<(Request, Sender<Reply>)>) {
         let (agent, p, generation) = (Arc::clone(&self.agent), self.p.clone(), self.generation);
-        let typed = self.first_key;
+        let prompted = self.first_prompt;
         let (tx, delay) = (self.sinks.events.clone(), self.set.test_gather_delay);
         thread::spawn(move || {
             thread::sleep(delay);
-            let f = gather(&*agent, &p, generation, typed);
+            let f = gather(&*agent, &p, generation, prompted);
             let _ = tx.send(match control {
                 None => Event::Facts(f),
                 Some((req, reply)) => Event::ControlFacts(req, reply, f),

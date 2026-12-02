@@ -52,10 +52,11 @@ pub(crate) struct PodView {
     pub(crate) rivals: Vec<Rival>,
     /// The agent was told to resume a session by position (`--last`, `latest`, `-c`).
     pub(crate) unknown_resume: bool,
-    /// When the user first typed into this agent run; `None`: not yet, or unknown (an
-    /// adopted pane). A session the agent writes only on a prompt cannot be the pod's if it
-    /// was born before then: it is another run's, like a one-shot `crush run` in a script.
-    pub(crate) typed: Option<SystemTime>,
+    /// When the user first sent a prompt in this agent run (a submitted line with known text);
+    /// `None`: not yet, or unknown (an adopted pane, a recalled history line). A session the
+    /// agent writes only on a prompt cannot be the pod's if it was born before then: it is
+    /// another run's, like a one-shot `crush run` in a script.
+    pub(crate) prompted: Option<SystemTime>,
 }
 
 /// The other pods of `agent` in `cwd` among `pods` (pod `me` left out). Claude's session id is
@@ -415,11 +416,12 @@ fn pick<T>(
 }
 
 /// For an agent that writes a session only after a prompt: the sessions born since the pod's
-/// first key (`since`, from [`PodView::typed_since`] or the start when the args hold a prompt),
-/// which may be its own. A session born after the start but before that key is another run's,
-/// unless it was written after the key: then the chat may have switched to it, and this
-/// refuses. With no first key known (an adopted pane, or nothing typed yet) any session born
-/// since the start other than the recorded one refuses: it may be the open chat.
+/// first prompt (`since`, from [`PodView::prompted_since`] or the start when the args hold a
+/// prompt or the agent writes its session at start), which may be its own. A session born
+/// after the start but before that prompt is another run's, unless it was written after it:
+/// then the chat may have switched to it, and this refuses. With no first prompt known (an
+/// adopted pane, or none sent yet) any session born since the start other than the recorded
+/// one refuses: it may be the open chat.
 fn after_first_key<T: Clone>(
     all: &[T],
     pod: &PodView,
@@ -442,14 +444,14 @@ fn after_first_key<T: Clone>(
         match since {
             None => {
                 return Err(FindError::Ambiguous(format!(
-                    "{what} session {} started since this pod did, and cryopod does not know when you first typed into the pod; it will not guess",
+                    "{what} session {} started since this pod did, and cryopod does not know when you first sent a prompt in the pod; it will not guess",
                     id(s)
                 )))
             }
             Some(k) if b >= k => fresh.push(s.clone()),
             Some(k) if written(s).is_some_and(|w| w >= k) => {
                 return Err(FindError::Ambiguous(format!(
-                    "{what} session {} started before you first typed into this pod and was used after; the chat may have switched to it, so cryopod will not guess",
+                    "{what} session {} started before your first prompt in this pod and was used after; the chat may have switched to it, so cryopod will not guess",
                     id(s)
                 )))
             }
@@ -570,12 +572,11 @@ fn flag_name(a: &str) -> &str {
 /// `a` is an attached value or a bundle of short flags (`-rlatest`, `-yc`) that holds the
 /// letter of one of the short flags in `names`. Without the agent's flag table cryopod cannot
 /// tell a bundle from an attached value, so any such letter counts (the safe side: refuse).
-/// Only a flag-shaped word counts: a letter right after the dash and no white space, so a
-/// prompt like "- run the tests" is a value, while `-rmy-chat` still holds `-r`.
+/// Only a word with a letter right after the dash counts, so a prompt like "- run the tests"
+/// is a value, while an attached value (`-rmy-chat`, `-D/Users/me/My Drive`) holds its flag.
 fn in_cluster(a: &str, names: &[&str]) -> bool {
     let name = flag_name(a);
-    let shaped = name.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic)
-        && !name.contains(char::is_whitespace);
+    let shaped = name.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic);
     name.len() > 2
         && shaped
         && name.starts_with('-')
@@ -701,10 +702,10 @@ fn uuid_resume(args: &[String], session_id: &[&str], resume: &[&str]) -> (Option
 
 impl PodView {
     /// For an agent that writes a session only on a prompt: the earliest birth of a session
-    /// this pod wrote, the first key typed (with the usual slack); `None` before it. When the
+    /// this pod wrote, its first prompt (with the usual slack); `None` before it. When the
     /// pod's args hold a first prompt, the adapter uses the start instead.
-    fn typed_since(&self) -> Option<SystemTime> {
-        self.typed.map(born_after)
+    fn prompted_since(&self) -> Option<SystemTime> {
+        self.prompted.map(born_after)
     }
 
     /// The agent's pid, then every pid under it.

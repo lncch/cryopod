@@ -643,10 +643,13 @@ against a stub adapter first.
   when the args carry a first prompt: auggie's words, openhands `-t`/`-f`), so a one-shot run
   of the same agent in the folder (`crush run`, `auggie -p`, `openhands --headless`) while the
   pod has no session is not taken (review finding 1; tests `*_needs_a_key_typed_before_*`).
-- **Switching chats in one run.** crush, cursor-agent, goose, droid, auggie and openhands can
-  move to another chat (`/new`, `/resume`, `/fork`). Besides `pick` (two new sessions refuse),
-  each refuses when an older session was written since the pod started, or when a new forked
-  child appeared (unless the pod itself started with `--fork`).
+- **Switching chats in one run.** crush, cursor-agent, droid, auggie and openhands can move to
+  another chat (`/new`, `/resume`, `/fork`). Besides `pick` (two new sessions refuse), each
+  refuses when an older session was written since the pod started, and droid and auggie when a
+  new forked child appeared (unless the pod itself started with `--fork`). Goose can only make
+  a new session (`/new`, its one session switch: `session/input.rs:233-262`,
+  `session/mod.rs:1183`), which `pick` refuses as a second new session (corrected in review
+  round 2).
 - **crush.** `.crush/crush.db` found by walking up; top-level rows only; `-s` names a session
   only by full UUID (other values are hash prefixes); empty = `message_count = 0`. The
   data-dir lock is opt-in and taken only by crush's server (`db/connect.go:77-84`,
@@ -739,3 +742,53 @@ Changed expectations: `crush_needs_a_key_typed_before_the_session`,
 `auggie_needs_a_key_typed_before_the_session` and
 `openhands_needs_a_key_typed_before_the_conversation` now expect a refusal (`Ambiguous`)
 instead of "nothing found" when nothing was typed; both refuse to freeze.
+
+### v0.5.0 review round 2 (outside review, Gemini, 2026-12-02)
+
+Seven findings, checked against the code and the agents' sources. Each fixed one has a test
+that failed before its fix.
+
+1. **Attached values with a space** (fixed). Round 1's white-space guard in `in_cluster` let
+   `-rmy chat`, `-Smy session` or `-D/Users/me/My Drive` miss their flag (an unnamed resume, a
+   moved store), also for wave 1. The guard is gone; a letter right after the dash still makes
+   "- run the tests" a value. Test `r2_01_attached_values_with_spaces_still_count` (kimi,
+   hermes, grok, droid, copilot, crush `-D`/`-c`). The reverse half is a known limit, not
+   fixed: `has_flag` and `named` do not know which flags take values, so a dash-word value of
+   another flag (`copilot -i "-refactor"`, `crush -Hunix:///s`) can read as a session flag and
+   refuse a freeze, or skip copilot's preset. That errs to the safe side; reading each
+   adapter's flag table there would change the shared helpers every adapter uses.
+2. **Any key set the first key** (fixed). The bound is now the first prompt sent:
+   `Unsent::take_prompted` counts a submitted line whose text is known, not blank and not a
+   slash command. Ctrl+L, Ctrl+C, Backspace, an erased draft, an empty Enter, a `\`-continued
+   line or a recalled history line (text unknown) do not count; an unknown first prompt
+   refuses. `PodView::typed` became `PodView::prompted` and `Loop::first_key` became
+   `Loop::first_prompt`. Checked that no session exists before a sent line: crush creates its
+   row in `sendMessageInternal`, a `!` shell line or a channel message (`ui/model/ui.go:5663-5675,
+   5757-5766, 5801-5806`; the channel case has no prompt, so it refuses); auggie writes after
+   the first reply; openhands on the first message. Tests
+   `pod::unsent::tests::prompts_are_submitted_lines_not_keys_or_replies` (replaces round 1's
+   `typing_is_keys_not_replies_focus_or_mouse`) and pod test
+   `crush_pod_keys_without_a_prompt_are_not_a_first_prompt`.
+3. **goose `--no-session`**: NOT A BUG. The flag belongs to `goose run` only (`RunBehavior`,
+   `crates/goose-cli/src/cli.rs:357-375`); `goose session` has no such flag, so clap stops it,
+   and `goose run` is never podded (`goose_args`). Nothing changed.
+4. **A rival that moved to a new chat kept its old sid** (fixed). When a running pod's check
+   finds no session (`None` or an error) for the current agent run, `evaluate` clears `p.sid`
+   in the pod file, so other pods count it as a possible owner of new sessions. A frozen pod
+   never reaches it (control requests answer "already frozen"; stale facts of another
+   generation are skipped), so a frozen pod's sid stays for its thaw and for `list`. Pod test
+   `pod_file_stops_claiming_a_session_it_no_longer_finds`.
+5. **crush's two bounds differed** (fixed). The "older session used since the start" check
+   used whole seconds while the "born since the start" check used `born_after`; both now use
+   `born_after(pod.started)`, and a whole-second `updated_at` counts if its second reaches
+   the bound. Test `r2_05_crush_one_bound_for_old_and_new`.
+6. **goose "older session written" guard**: the code is right, the doc was wrong. Goose's only
+   in-session switch is `/new` (`session/input.rs:233-262`; `session/mod.rs:1183` is the one
+   place the id changes), which makes a new row that `pick` refuses. The wave-2 PORTING bullet
+   and the README line now say so. No code changed.
+7. **auggie `--fork` without a prompt** (fixed). `forkFrom` writes the fork's file when auggie
+   starts (`auggie-v2.mjs:454`), so with `--fork` the first-prompt bound is the start, as with
+   a first prompt in the args. Test `r2_07_auggie_fork_file_is_written_at_start`.
+
+Changed expectations: round 1's `typing_is_keys_not_replies_focus_or_mouse` is replaced by the
+round 2 test: a lone key (`h`, Alt+x) no longer counts, an Enter counts only with known text.

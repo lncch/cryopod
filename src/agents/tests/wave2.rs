@@ -658,19 +658,19 @@ fn crush_needs_a_key_typed_before_the_session() {
     let root = TempDir::new();
     let proj = crush_db(&root, &[(U2, None, 3, 3, 1)]);
     let mut p = crush_pod(&proj);
-    p.typed = None;
+    p.prompted = None;
     assert!(ambiguous(&crush().find(&p)), "nothing typed yet");
-    p.typed = Some(now() + MIN);
+    p.prompted = Some(now() + MIN);
     assert!(
         crush().find(&p).unwrap().is_none(),
         "born before the first key"
     );
-    p.typed = Some(now());
+    p.prompted = Some(now());
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U2);
     // a recorded session needs no key
     let proj = crush_db(&root, &[(U1, None, -60, -50, 4)]);
     let mut p = crush_pod(&proj);
-    p.typed = None;
+    p.prompted = None;
     p.recorded = Some(U1.into());
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U1);
 }
@@ -682,7 +682,7 @@ fn r1_03_crush_unknown_typing_or_a_switch_refuses() {
     let root = TempDir::new();
     let proj = crush_db(&root, &[(U1, None, -600, -500, 4), (U2, None, 3, 3, 1)]);
     let mut p = crush_pod(&proj);
-    p.typed = None;
+    p.prompted = None;
     p.recorded = Some(U1.into());
     assert!(
         ambiguous(&crush().find(&p)),
@@ -694,14 +694,57 @@ fn r1_03_crush_unknown_typing_or_a_switch_refuses() {
     let proj = crush_db(&root, &[(U1, None, -60, -10, 2), (U2, None, -5, -5, 1)]);
     let mut p = crush_pod(&proj);
     p.started = now() - Duration::from_secs(100);
-    p.typed = Some(now() - Duration::from_secs(40));
+    p.prompted = Some(now() - Duration::from_secs(40));
     assert!(ambiguous(&crush().find(&p)), "missed the switch");
     // the same session left alone since the key is another run's: the pod's is taken
     let proj = crush_db(&root, &[(U1, None, -60, -50, 2), (U2, None, -5, -5, 1)]);
     let mut p = crush_pod(&proj);
     p.started = now() - Duration::from_secs(100);
-    p.typed = Some(now() - Duration::from_secs(40));
+    p.prompted = Some(now() - Duration::from_secs(40));
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U2);
+}
+
+/// Review r2 #1: an attached value with a space (`-rmy chat`, `-D/Users/me/My Drive`) still
+/// holds its flag: an unnamed resume or a moved store is not missed (wave 1 too).
+#[test]
+fn r2_01_attached_values_with_spaces_still_count() {
+    let none = Path::new("");
+    let kimi = super::super::kimi::Kimi::new(none, none);
+    assert!(kimi.resumes_unnamed(&strings(&["-Smy session"])));
+    let hermes = super::super::hermes::Hermes::new(none, none);
+    assert!(hermes.resumes_unnamed(&strings(&["-cmy chat"])));
+    let grok = super::super::grok::Grok::new(none, none);
+    assert!(grok.resumes_unnamed(&strings(&["-rmy title"])));
+    assert!(droid().resumes_unnamed(&strings(&["-rmy title"])));
+    assert_eq!(copilot().preset_session(&strings(&["-rmy chat"])), None);
+    let root = TempDir::new();
+    let proj = crush_db(&root, &[(U2, None, 3, 3, 1)]);
+    for args in [&["-D/Users/me/My Drive"][..], &["-c/Users/me/My Project"]] {
+        let mut p = crush_pod(&proj);
+        p.args = strings(args);
+        assert!(crush().find(&p).unwrap().is_none(), "{args:?}");
+    }
+    // a prompt that starts with "- " is still a value
+    assert!(copilot()
+        .preset_session(&strings(&["-i", "- run the tests"]))
+        .is_some());
+}
+
+/// Review r2 #5: the "older session used" bound is the same instant as the "born since the
+/// start" bound, so a session born in the sub-second gap between them is not missed.
+#[test]
+fn r2_05_crush_one_bound_for_old_and_new() {
+    let root = TempDir::new();
+    // created at the whole second just before the bound, used since the start
+    let proj = crush_db(&root, &[(U1, None, -600, -500, 4), (U2, None, 0, 50, 2)]);
+    let mut p = crush_pod(&proj);
+    let whole = std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(now_unix()).unwrap());
+    p.started = whole + Duration::from_millis(2500);
+    p.recorded = Some(U1.into());
+    assert!(
+        ambiguous(&crush().find(&p)),
+        "missed a session born in the gap"
+    );
 }
 
 #[test]
@@ -1275,9 +1318,9 @@ fn openhands_needs_a_key_typed_before_the_conversation() {
     let late = now() + Duration::from_secs(3);
     oh_conv(home.path(), H2, "/w", "idle", Some(late), late);
     let mut p = pod(Some(home.path()));
-    p.typed = None;
+    p.prompted = None;
     assert!(ambiguous(&openhands().find(&p)), "nothing typed yet");
-    p.typed = Some(now() + MIN);
+    p.prompted = Some(now() + MIN);
     assert!(
         openhands().find(&p).unwrap().is_none(),
         "born before the first key"
@@ -1299,7 +1342,7 @@ fn r1_03_openhands_unknown_typing_or_a_switch_refuses() {
     oh_conv(h, H1, "/w", "idle", Some(ago(600)), ago(600));
     oh_conv(h, H2, "/w", "idle", Some(late), late);
     let mut p = pod(Some(h));
-    p.typed = None;
+    p.prompted = None;
     p.recorded = Some(H1.into());
     assert!(
         ambiguous(&openhands().find(&p)),
@@ -1311,7 +1354,7 @@ fn r1_03_openhands_unknown_typing_or_a_switch_refuses() {
     oh_conv(h, H2, "/w", "idle", Some(ago(5)), ago(5));
     let mut p = pod(Some(h));
     p.started = ago(100);
-    p.typed = Some(ago(40));
+    p.prompted = Some(ago(40));
     assert!(ambiguous(&openhands().find(&p)), "missed the switch");
 }
 
@@ -1980,9 +2023,9 @@ fn auggie_needs_a_key_typed_before_the_session() {
     let late = now() + Duration::from_secs(3);
     auggie_session(home.path(), "/w", U2, late, late, 2, &json!({}));
     let mut p = pod(Some(home.path()));
-    p.typed = None;
+    p.prompted = None;
     assert!(ambiguous(&auggie().find(&p)), "nothing typed yet");
-    p.typed = Some(now() + MIN);
+    p.prompted = Some(now() + MIN);
     assert!(
         auggie().find(&p).unwrap().is_none(),
         "born before the first key"
@@ -2010,7 +2053,7 @@ fn r1_03_auggie_unknown_typing_or_a_switch_refuses() {
     );
     auggie_session(h, "/w", U2, late, late, 2, &json!({}));
     let mut p = pod(Some(h));
-    p.typed = None;
+    p.prompted = None;
     p.recorded = Some(U1.into());
     assert!(
         ambiguous(&auggie().find(&p)),
@@ -2023,8 +2066,45 @@ fn r1_03_auggie_unknown_typing_or_a_switch_refuses() {
     auggie_session(h, "/w", U2, ago(5), ago(5), 1, &json!({}));
     let mut p = pod(Some(h));
     p.started = ago(100);
-    p.typed = Some(ago(40));
+    p.prompted = Some(ago(40));
     assert!(ambiguous(&auggie().find(&p)), "missed the switch");
+}
+
+/// Review r2 #7: `auggie --fork <id>` writes the fork's file when it starts (`forkFrom`), before
+/// any prompt, so that file is the pod's whatever was typed.
+#[test]
+fn r2_07_auggie_fork_file_is_written_at_start() {
+    let home = TempDir::new();
+    let h = home.path();
+    let late = now() + Duration::from_secs(3);
+    let parent = h
+        .join("sessions-v2")
+        .join(auggie_folder("/w"))
+        .join(format!("{U1}.jsonl"));
+    auggie_session(
+        h,
+        "/w",
+        U1,
+        now() - MIN * 10,
+        now() - MIN * 10,
+        4,
+        &json!({}),
+    );
+    auggie_session(
+        h,
+        "/w",
+        U3,
+        late,
+        late + MIN,
+        5,
+        &json!({"parentSession": parent.to_string_lossy()}),
+    );
+    let mut p = pod(Some(h));
+    p.args = strings(&["--fork", U1]);
+    for prompted in [None, Some(now() + MIN / 2)] {
+        p.prompted = prompted;
+        assert_eq!(auggie().find(&p).unwrap().unwrap().sid, U3, "{prompted:?}");
+    }
 }
 
 #[test]

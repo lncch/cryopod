@@ -103,7 +103,7 @@ fn pod(home: Option<&Path>) -> PodView {
         args: Vec::new(),
         recorded: None,
         home: home.map(Path::to_path_buf),
-        typed: Some(now()),
+        prompted: Some(now()),
     }
 }
 
