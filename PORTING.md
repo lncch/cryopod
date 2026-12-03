@@ -1043,3 +1043,36 @@ first and removes the file and socket only when the connection fails with "not f
 "refused", meaning nothing listens. An answer refuses (use `close`); a timeout or an early
 hang-up keeps the file, since something is there. Test: `forget_removes_a_stale_pod_file_only`
 (a pod file under a live `sleep` pid is removed and leaves `list`; a live pod's file stays).
+
+## After v0.6.1: live tests of the top agents
+
+Live tmux runs on 2026-12-04 (docs/live-tests.md) of Claude Code, Codex, Gemini CLI and
+opencode found three thaw bugs; Gemini 4 Neon then reviewed the fixes twice.
+
+1. Codex 0.162 opened on an update menu with "Update now" selected, so an Enter that thaws
+   would run its installer. The thaw adds `-c check_for_update_on_startup=false`, only when
+   `codex resume --help` lists `-c` or `--config` as a flag that takes a value, and once (a
+   thawed pod's args already hold it). Tests: `codex_thaw_turns_off_the_update_menu_when_resume_takes_c`,
+   `codex_update_switch_once_per_resume_and_only_as_a_config_flag`.
+2. opencode's update dialog ate the thaw key. New `Agent::thaw_env`, set on a thaw only:
+   `OPENCODE_DISABLE_AUTOUPDATE=1`. Test: `opencode_thaw_turns_off_its_update_dialog`.
+3. Gemini 0.72 deleted a cancelled, unanswered chat as the freeze stopped it; the thaw's
+   `--resume` failed and the pod ended. New `Agent::session_gone`, asked after the agent exits
+   on a freeze: when Gemini's chats folder reads in full and no chat names the session, the
+   frozen screen says the chat was deleted and a key starts a new one. Anything unreadable means
+   "cannot tell" and keeps the resume. Keys typed during a slow freeze no longer thaw into the
+   new chat. Tests: `gemini_thaw_starts_a_new_chat_when_gemini_deleted_it`,
+   `keys_held_at_a_slow_freeze_do_not_open_a_new_chat_when_the_chat_was_deleted`, and unit tests.
+4. A safety net for any agent: one that exits with an error within 10 s of a thaw no longer ends
+   the pod. The pod freezes back to the same resume command with the agent's message on screen;
+   a key tries again. Test: `a_resume_that_fails_at_once_keeps_the_pod`.
+5. On a loaded Mac `opencode session list` took 31 to 40 s, past the 30 s deadline, and a freeze
+   said "session id: not found". It now says the list did not answer. Test:
+   `opencode_slow_session_list_says_it_timed_out`.
+
+New command: `cryopod audit` (read-only): the agents running now, their memory, and which run
+outside cryopod. Frozen pods count on their own; agent-named helpers (`claude
+--chrome-native-host`, codex's `app-server`) get no row. Gemini runs as `node`, so a Gemini
+outside cryopod is not listed.
+
+README: shortened; the per-agent session details moved to docs/sessions.md.
