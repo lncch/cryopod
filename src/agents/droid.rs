@@ -66,7 +66,7 @@ pub(super) struct Droid {
     pub(super) born: fn(&Path) -> Option<SystemTime>,
 }
 
-fn birth_time(p: &Path) -> Option<SystemTime> {
+pub(super) fn birth_time(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.created()).ok()
 }
 

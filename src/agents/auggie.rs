@@ -90,7 +90,9 @@ const COMMANDS: [&str; 24] = [
 const SESSION: [&str; 1] = ["--session"];
 const UNNAMED: [&str; 4] = ["-c", "--continue", "-r", "--resume"];
 
-pub(super) struct Auggie(pub(super) Base);
+/// The second field says when a file was created: a test seam, the file system's birth time
+/// otherwise.
+pub(super) struct Auggie(pub(super) Base, pub(super) fn(&Path) -> Option<SystemTime>);
 
 impl Auggie {
     pub(super) fn new(bin: &Path, state_dir: &Path) -> Auggie {
@@ -122,7 +124,7 @@ impl Auggie {
             "--check-indexing-worker",
         ]);
         b.load = Box::new(|_| help::parse(FLAGS, "auggie"));
-        Auggie(b)
+        Auggie(b, super::droid::birth_time)
     }
 }
 
@@ -169,6 +171,8 @@ struct Session {
     id: String,
     born: Option<SystemTime>,
     written: Option<SystemTime>,
+    /// When the file was created: after the first reply, later than the header's start time.
+    filed: Option<SystemTime>,
     /// A fork or a `/new` child: its header names the file it came from.
     child: bool,
     messages: usize,
@@ -272,6 +276,7 @@ impl Agent for Auggie {
                     .ok()
                     .map(SystemTime::from),
                 child: !s("parentSession").is_empty(),
+                filed: (self.1)(&path),
                 written,
                 messages,
                 queued,
@@ -317,7 +322,9 @@ impl Agent for Auggie {
             pod,
             since,
             |x| &x.id,
-            |x| x.born,
+            // the header is stamped when auggie starts, the file is created after the first
+            // reply: the later one says when the session first held a chat
+            |x| x.filed.max(x.born),
             |x| x.written,
             "auggie",
         )?;

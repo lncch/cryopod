@@ -81,7 +81,7 @@ Freezing every 'can freeze' pod frees about 412 MB.
 ```
 
 An awake pod shows why it must stay awake. `freeze <id>` refuses a pod used in the last 20
-minutes (opening it counts as use) unless you pass `--min-idle` or `--force` (which skips only
+minutes (opening it counts as use) unless you pass `--min-idle` or `--force` (which needs pod ids and skips only
 the idle and busy checks).
 
 The key you press to thaw is sent to the agent once it is ready. A lone `q` on the frozen
@@ -114,6 +114,11 @@ idle_minutes = 60
 ```
 
 `CRYOPOD_IDLE_MINUTES` overrides the file for Claude only.
+
+With auto-freeze on for an agent whose busy state cryopod cannot read (all but claude, kimi
+and openhands), "idle" means no key and no output for that long. An open permission prompt
+looks idle, so the pod can freeze with the prompt open. A value cryopod cannot read makes it
+ignore the whole file and print why when a pod starts.
 
 ## Safety rules
 
@@ -212,6 +217,9 @@ Details: [docs/live-tests.md](docs/live-tests.md).
   that the pid is not a pod. Remove the file to clear it:
   `rm ~/.local/state/cryopod/pods/<pid>.json` (or under `$XDG_STATE_HOME/cryopod` or
   `$CRYOPOD_STATE` when set).
+- cursor-agent: `/resume` inside the agent lists chats of every folder. If you pick a chat
+  from another folder, cryopod still sees the chat this folder started with, and a thaw
+  reopens that one. Resume another folder's chat from that folder instead.
 - Crush, auggie and openhands: once you press Enter on a line you typed into, even if that made
   no session (a slash command, a cancelled prompt), a one-shot run of the same agent in that
   folder afterwards (a script's `crush run`) can be taken as the pod's session while the pod

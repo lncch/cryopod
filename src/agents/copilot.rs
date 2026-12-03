@@ -77,6 +77,9 @@ impl Copilot {
             "--continue",
             "--session-id",
             "--new-session-id",
+            // copilot exits when --name meets --session-id of a session that exists
+            "-n",
+            "--name",
             "-p",
             "--prompt",
             "-i",

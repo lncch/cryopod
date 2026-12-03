@@ -35,6 +35,7 @@ if [ -z "$tag" ]; then
     tag=$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") || die "cannot find the latest release"
   tag=${tag##*/}
 fi
+case "$tag" in [0-9]*) tag=v$tag ;; esac
 case "$tag" in v[0-9]*) ;; *) die "no release found (got '$tag')" ;; esac
 version=${tag#v}
 base=${CRYOPOD_DOWNLOAD_BASE:-https://github.com/$repo/releases/download/$tag}

@@ -277,6 +277,12 @@ impl Loop {
                 (None, true) => Some(now + WAKE_POLL),
                 (None, false) => None,
             };
+            // a freeze that waits for the agent lapses on time, so held keys go out then
+            let lapse = self.pending.as_ref().map(|p| p.at + 2 * self.set.term_wait);
+            let deadline = match (deadline, lapse) {
+                (Some(d), Some(l)) => Some(d.min(l)),
+                (d, l) => d.or(l),
+            };
             let event = match deadline {
                 Some(d) => match events.recv_timeout(d.saturating_duration_since(now)) {
                     Ok(e) => Some(e),
@@ -299,6 +305,7 @@ impl Loop {
                 if self.waking {
                     self.deliver_when_ready();
                 }
+                self.freeze_pending();
                 continue;
             };
             match event {
@@ -311,14 +318,14 @@ impl Loop {
                     if self.cur.as_ref().map(|c| c.generation) != Some(generation) {
                         continue; // a run that already ended (a freeze waited for it)
                     }
-                    if self.freeze_pending() {
-                        if let Some(p) = self.pending.take() {
-                            self.finish_freeze(p.info, p.mb);
-                            // keys typed while it exited are wake keys, as on the frozen screen
-                            let held = mem::take(&mut self.queue);
-                            if !held.is_empty() {
-                                let _ = self.thaw(held);
-                            }
+                    // Not freeze_pending(): at the lapse it would send held keys to the
+                    // agent that just exited. The keys were held, so the freeze still holds.
+                    if let Some(p) = self.pending.take() {
+                        self.finish_freeze(p.info, p.mb);
+                        // keys typed while it exited are wake keys, as on the frozen screen
+                        let held = mem::take(&mut self.queue);
+                        if !held.is_empty() {
+                            let _ = self.thaw(held);
                         }
                         continue;
                     }

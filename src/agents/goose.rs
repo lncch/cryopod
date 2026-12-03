@@ -181,20 +181,25 @@ impl Agent for Goose {
         };
         let floor = born_after(pod.started);
         let born = |r: &Row| sql_time(r.str("created_at"));
-        let fresh = rows(
-            &con,
-            "SELECT * FROM sessions WHERE working_dir = ?1",
-            [&pod.cwd],
-        )?
-        .into_iter()
-        .filter(|r| chat(r) && born(r).is_some_and(|t| t >= floor))
-        .collect();
         let recorded = pod.recorded_id();
         let rec = if recorded.is_empty() {
             None
         } else {
             rows(&con, "SELECT * FROM sessions WHERE id = ?1", [recorded])?.pop()
         };
+        // `/new` stores the next session under the old session's folder, which is not the
+        // pod's when the pod resumed a session made elsewhere: search that folder too.
+        let rec_dir = rec
+            .as_ref()
+            .map_or(pod.cwd.as_str(), |r| r.str("working_dir"));
+        let fresh = rows(
+            &con,
+            "SELECT * FROM sessions WHERE working_dir = ?1 OR working_dir = ?2",
+            [pod.cwd.as_str(), rec_dir],
+        )?
+        .into_iter()
+        .filter(|r| chat(r) && born(r).is_some_and(|t| t >= floor))
+        .collect();
         let Some(s) = pick(fresh, rec, pod, |r| r.str("id"), born, "goose")? else {
             return Ok(None);
         };

@@ -1809,8 +1809,11 @@ fn droid_resume_argv() {
 
 // ---- auggie ----
 
+/// Without a file birth time: the header time stands in, as on a file system that has none.
 fn auggie() -> Auggie {
-    Auggie::new(Path::new(""), Path::new(""))
+    let mut a = Auggie::new(Path::new(""), Path::new(""));
+    a.1 = |_| None;
+    a
 }
 
 /// A session file of project `proj` (the pod's folder or its git root): a header born at
@@ -2523,6 +2526,11 @@ fn copilot_resume_argv() {
             &["--yolo", "--", "-r"],
             format!("copilot --yolo --session-id {U2}"),
         ),
+        // copilot exits when --name meets --session-id of an existing session
+        (
+            &["-n", "my chat", "--name=other", "--model", "gpt-5"],
+            format!("copilot --model gpt-5 --session-id {U2}"),
+        ),
     ] {
         assert_eq!(
             c.resume_argv("copilot", &strings(args), &full).join(" "),
@@ -2530,4 +2538,50 @@ fn copilot_resume_argv() {
             "{args:?}"
         );
     }
+}
+
+/// goose `/new` gives the new session the old session's `working_dir` (`create_successor_session`,
+/// goose-cli/src/session/mod.rs:2124-2131). A pod in /w that resumed a session made in /x moves
+/// to a new chat stored under /x, so that folder is searched too.
+#[test]
+fn goose_new_after_a_resume_from_another_folder() {
+    let home = TempDir::new();
+    let late = now() + Duration::from_secs(3);
+    goose_db(
+        home.path(),
+        &[
+            ("20261201_1", "/x", now() - MIN, "user", None, 3),
+            ("20261201_2", "/x", late, "user", None, 2),
+        ],
+    );
+    let mut p = pod(Some(home.path()));
+    p.recorded = Some("20261201_1".into());
+    let got = goose().find(&p);
+    assert!(ambiguous(&got), "took {:?}", got.map(|i| i.map(|i| i.sid)));
+}
+
+/// auggie stamps the header when it starts (`newSession`, auggie-v2.mjs) but creates the file
+/// after the first reply. A plain `auggie` pod's own session has a header from before the first
+/// key and a file from after it: the file's birth time decides.
+#[test]
+fn auggie_header_from_startup_file_from_the_first_reply() {
+    let home = TempDir::new();
+    let h = home.path();
+    let ago = |s| now() - Duration::from_secs(s);
+    auggie_session(h, "/w", U2, ago(99), ago(60), 2, &json!({}));
+    let mut p = pod(Some(h));
+    p.started = ago(100);
+    p.prompt_since = Some(ago(80));
+    let mut a = auggie();
+    a.1 = |_| Some(now() - Duration::from_secs(70));
+    let r = a.find(&p);
+    let sid = r
+        .as_ref()
+        .ok()
+        .and_then(|o| o.as_ref())
+        .map(|i| i.sid.clone());
+    assert_eq!(sid.as_deref(), Some(U2), "{:?}", r.err());
+    // a file from before the first key and written after it is still another run's
+    a.1 = |_| Some(now() - Duration::from_secs(90));
+    assert!(ambiguous(&a.find(&p)));
 }

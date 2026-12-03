@@ -930,3 +930,35 @@ Four findings, all in round 4's code. Each fixed one has a test that failed befo
 Changed expectations: `r4_03_a_reused_pid_is_no_rival` is replaced by
 `r5_01_a_stale_pod_file_still_counts_as_a_rival` (the opposite outcome, by decision); the wave-1
 and wave-2 `rivals()` calls lose the table argument again.
+
+## After v0.5.0: fixes from a five-part review (2026-12-03)
+
+Five reviewers read v0.5.0 against the agents' own source and the pod runtime. Each fix below
+has a test that failed first.
+
+1. **Held keys after a forced freeze that timed out.** Keys typed while a freeze waited for the
+   agent were released only by the next key or tick (up to 5 min). The loop now wakes at the
+   lapse. An exit that arrives while the freeze still waits finishes the freeze instead of
+   sending the keys to the dead agent. Test: `held_keys_flush_when_the_freeze_lapses`.
+2. **Kitty key releases** (`CSI code ; mods:3 u`) counted as typed text and blocked freezes.
+   They now type nothing. Test: `kitty_release_events_type_nothing`.
+3. **`freeze --idle 3h --force`** froze every pod, since `--force` skips the idle check. `--force`
+   now needs pod ids. Test: `freeze_rejects_force_without_ids` (not run against the old code:
+   it would have force-frozen the developer's real pods).
+4. **copilot `-n/--name`** stayed in the thaw command; copilot exits when `--name` meets
+   `--session-id` of a session that exists. Both are dropped now.
+5. **goose `/new` after resuming a session made in another folder** stores the new session
+   under that folder. That folder is searched too, so the pod refuses instead of thawing the
+   session it left. Test: `goose_new_after_a_resume_from_another_folder`.
+6. **auggie** stamps the header when it starts and creates the file after the first reply, so a
+   plain `auggie` pod refused almost every freeze ("started before your first key"). The
+   first-key rule now uses the later of the header time and the file's birth time. Test:
+   `auggie_header_from_startup_file_from_the_first_reply`.
+7. A config file that cannot be read as TOML is still ignored, but cryopod now prints why.
+   `install.sh` takes `CRYOPOD_VERSION=0.5.0` without the `v`.
+
+Left open, written in the README limits: cursor-agent's in-agent `/resume` into another
+folder's chat (a guard across all folders would block every pod while any older chat elsewhere
+is in use). Not fixed and not documented yet: terminal replies to a thawed agent's startup
+queries wait up to 300 ms with the queued keys; `cryopod setup` replaces a user's own alias of
+the same name; bash on macOS with only `~/.profile` never loads the aliases.

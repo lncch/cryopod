@@ -64,8 +64,13 @@ pub(super) fn freeze(args: &[String]) -> i32 {
     }
     if ids.is_empty() && idle.is_none() {
         eprintln!(
-            "usage: cryopod freeze <id> [<id> ...] | cryopod freeze --idle 3h [--dry-run] [--force]"
+            "usage: cryopod freeze <id> [<id> ...] [--force] | cryopod freeze --idle 3h [--dry-run]"
         );
+        return 2;
+    }
+    // --force skips the idle check, so with --idle it would freeze every pod, busy ones too
+    if force && ids.is_empty() {
+        eprintln!("cryopod: --force needs pod ids; it cannot be used with --idle alone");
         return 2;
     }
     if let Some(d) = idle {
@@ -216,6 +221,13 @@ mod tests {
         assert_eq!(freeze(&args(&["--dry-run=true", "4821"])), 2);
         assert_eq!(freeze(&args(&["--min-idle=2h", "4821"])), 2);
         assert_eq!(freeze(&args(&["-f", "4821"])), 2);
+    }
+
+    /// `--force` skips the idle check: with a bare `--idle` it would freeze every pod.
+    #[test]
+    fn freeze_rejects_force_without_ids() {
+        assert_eq!(freeze(&args(&["--idle", "3h", "--force"])), 2);
+        assert_eq!(freeze(&args(&["--force", "--idle", "3h", "--dry-run"])), 2);
     }
 
     #[test]

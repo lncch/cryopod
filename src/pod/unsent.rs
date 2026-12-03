@@ -335,6 +335,11 @@ impl Unsent {
             },
             b'm' if first != Some(b'<') => self.unknown(),
             b'c' if !matches!(first, Some(b'?' | b'>')) => self.unknown(),
+            // Kitty key release (`code ; mods:3`): nothing was typed
+            b'u' if p
+                .split(|&c| c == b';')
+                .nth(1)
+                .is_some_and(|m| m.ends_with(b":3")) => {}
             b'u' => match p {
                 b"13" | b"13;1" => self.enter_key(),
                 b"99;5" => self.reset(),
@@ -530,6 +535,23 @@ mod tests {
                 String::from_utf8_lossy(&input)
             );
         }
+    }
+
+    /// Kitty flag 2 reports key releases (`CSI code ; mods:3 u`). A release types nothing.
+    #[test]
+    fn kitty_release_events_type_nothing() {
+        for input in [
+            &b"abc\x1b[99;5u\x1b[99;5:3u"[..],
+            b"hi\r\x1b[105;1:3u",
+            b"\x1b[13;1:3u",
+        ] {
+            let mut u = Unsent::new();
+            u.feed(input);
+            assert!(!u.pending(), "{:?}", String::from_utf8_lossy(input));
+        }
+        let mut u = Unsent::new();
+        u.feed(b"abc\x1b[100;1:3u");
+        assert!(u.pending(), "a release must not clear typed text");
     }
 
     #[test]

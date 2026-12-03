@@ -236,9 +236,15 @@ fn load_with(agent: &str, getenv: &dyn Fn(&str) -> Option<OsString>) -> Config {
     if agent == "claude" {
         c.idle_minutes = 30.0;
     }
-    let parsed = fs::read_to_string(path(getenv))
-        .ok()
-        .and_then(|t| toml::from_str::<File>(&t).ok());
+    let file = path(getenv);
+    let parsed = fs::read_to_string(&file).ok().and_then(|t| {
+        toml::from_str::<File>(&t)
+            .map_err(|e| {
+                // one bad value drops the whole file: say so instead of silently using defaults
+                eprintln!("cryopod: ignoring {}: {}", file.display(), e.message());
+            })
+            .ok()
+    });
     if let Some(f) = parsed {
         if let Some(v) = f.top.idle_minutes.filter(|_| auto_freeze) {
             c.idle_minutes = v;

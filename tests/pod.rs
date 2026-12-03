@@ -1240,7 +1240,8 @@ fn pause_stops_auto_freeze_until_resume() {
     assert!(cli(&s, &["status", "--json"]).contains("\"paused\": true"));
     let pty = Pty::new();
     let mut cmd = s.cmd(&["run", "claude"]);
-    cmd.env("CRYOPOD_IDLE_MINUTES", "0.02").env("CRYOPOD_TICK", "1s");
+    cmd.env("CRYOPOD_IDLE_MINUTES", "0.02")
+        .env("CRYOPOD_TICK", "1s");
     let mut child = pty.spawn(cmd);
     pty.wait_for("READY");
     thread::sleep(Duration::from_secs(4));
@@ -1260,7 +1261,8 @@ fn pin_keeps_a_pod_awake_until_unpin() {
     let s = Scratch::new();
     let pty = Pty::new();
     let mut cmd = s.cmd(&["run", "claude"]);
-    cmd.env("CRYOPOD_IDLE_MINUTES", "0.1").env("CRYOPOD_TICK", "1s");
+    cmd.env("CRYOPOD_IDLE_MINUTES", "0.1")
+        .env("CRYOPOD_TICK", "1s");
     let mut child = pty.spawn(cmd);
     pty.wait_for("READY");
     let id = pod_id(&s, &child);
@@ -1299,4 +1301,40 @@ fn close_ends_a_frozen_pod() {
     assert_eq!(code.code(), Some(0));
     pty.wait_for("Closed by `cryopod close`");
     assert_eq!(starts(&s), 1, "close must not thaw the agent");
+}
+
+/// A forced freeze whose agent ignores the SIGTERM lapses 2 x the wait later. Keys typed
+/// meanwhile are held; the lapse itself must release them, not the next key or tick.
+#[test]
+fn held_keys_flush_when_the_freeze_lapses() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    cmd.env("FAKE_TERM_DELAY", "60s")
+        .env("CRYOPOD_TERM_WAIT", "1s");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("did not exit within 1 s"), "freeze: {out}");
+    pty.master
+        .try_clone()
+        .unwrap()
+        .write_all(b"held-keys\r")
+        .unwrap();
+    // the freeze lapses 2 s after the SIGTERM
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut got = false;
+    while !got && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+        got = input_after_start(&s, 1, "held-keys");
+    }
+    let agent = logged(&s.first_log_line(), "pid");
+    let _ = kill(Pid::from_raw(agent), Signal::SIGKILL);
+    let _ = wait_exit(&mut child);
+    assert!(
+        got,
+        "the agent never got the held keys: {:?}",
+        fs::read_to_string(s.log())
+    );
 }

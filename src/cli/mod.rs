@@ -34,7 +34,7 @@ const USAGE: &str = "usage:
   cryopod run <agent> [args]        start an agent in a pod
   cryopod list [--json]             pods: id, agent, state, memory, idle, title, why awake
   cryopod status [--json]           summary: auto-freeze state, pod counts, memory saved
-  cryopod freeze <id>... | --idle 3h [--dry-run] [--force] [--min-idle 20m]
+  cryopod freeze <id>... [--force] [--min-idle 20m] | --idle 3h [--dry-run]
   cryopod thaw <id>... | --all
   cryopod pause [--for 2h]          pause auto-freeze (alias: off)
   cryopod resume                    resume auto-freeze (alias: on)
