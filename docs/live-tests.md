@@ -285,3 +285,47 @@ ones it reported.
   10 s to start; cryopod sends queued keys after 0.3 s of quiet output or after 5 s, which can
   be before Hermes reads its input. The thaw itself works.
 - **Not tested live:** Grok Build, Qwen Code, Kilo Code (sample stores only).
+
+## v0.6.1 live (macOS, 2026-12-04)
+
+Brew build v0.6.1, private tmux server (`tmux -L live6`, 130x35), isolated `CRYOPOD_STATE`, one
+scratch folder per agent. Each pod: start bare, type "Remember the code word: walrus. Reply with
+only the word: ok", `freeze <id> --force`, thaw with the key `z`, then ask "What was the code
+word?". Each check ran once.
+
+| Agent | Freed | Thaw command seen in `ps` | Flags kept | Code word after thaw |
+|---|---|---|---|---|
+| Claude Code 2.1.336 | 396 MB | `claude --resume 7ded176c-...` | yes | `walrus` |
+| Codex 0.162.1 (`-m gpt-5.6-luna -c model_reasoning_effort=low`) | 390 MB | `codex resume 01a23da6-... -m gpt-5.6-luna -c model_reasoning_effort=low` | yes | not checked: Codex quota used up until 2026-12-19; the resumed chat showed the first prompt |
+| Gemini CLI 0.72.0 (`-m gemini-2.5-flash`, API key, throwaway HOME) | 174 MB | `gemini -m gemini-2.5-flash --resume 4d1a9199-...` | yes | `walrus` |
+| opencode 1.18.18 (`-m opencode/deepseek-v4.1-flash-free`) | 449 MB | `opencode -m ... -s ses_dc24...` | yes | `walrus` |
+
+Also checked: with the thaw key `z` still unsent in Claude's input box, `freeze --force` refused
+(`skipped, unsent typed text`).
+
+Found and fixed in commit 69d0be4:
+
+- **Codex:** the thaw opened Codex's update menu with "1. Update now" selected; an Enter that
+  thaws would run its installer. Fix: `-c check_for_update_on_startup=false` on resume (when
+  `codex resume --help` lists `-c`). Checked by hand: Codex with that flag opened straight to its
+  prompt.
+- **opencode:** the thaw opened its update dialog, which ate the thaw key. Fix:
+  `OPENCODE_DISABLE_AUTOUPDATE=1` on a thaw only. Checked by hand: 0 dialogs with it set.
+- **Gemini:** a prompt cancelled with Esc before any reply, then a freeze: Gemini deleted the chat
+  file as it exited, the thaw printed `Error resuming session: No previous sessions found for this
+  project.` and exited with status 42, and the pod ended. A chat with a reply survived. Fix: after
+  the freeze, cryopod checks the chat file is still there; if not, the frozen screen says Gemini
+  deleted it and a key starts a new chat.
+
+Notes:
+
+- `list` shows memory from the pod's last check, so it can be stale (it read 930 MB for Codex
+  just after a turn, while the freeze a few seconds later measured 390 MB; idle agents shrink a
+  lot over minutes). The freed figure is measured at the freeze.
+- Gemini CLI's Google sign-in now fails for individual accounts ("This client is no longer
+  supported for Gemini Code Assist for individuals"); the test used an API key. Gemini's input box
+  also drops a typed `?`.
+- opencode's default free model and `opencode/deepseek-v4-flash-free` are gone; the test used
+  `opencode/deepseek-v4.1-flash-free`.
+
+Not tested: terminal apps other than tmux in this round, auto-freeze, Linux.

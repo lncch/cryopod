@@ -2,3 +2,4 @@
 .superpowers/
 dist/
 /target/
+.claude/worktrees/
