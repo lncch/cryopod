@@ -1525,7 +1525,7 @@ fn opencode_thaw_turns_off_its_update_dialog() {
         env(0)
     );
     assert!(
-        env(1).contains("OPENCODE_DISABLE_AUTOUPDATE"),
+        env(1).contains("\"OPENCODE_DISABLE_AUTOUPDATE=1\""),
         "thaw: {}",
         env(1)
     );
@@ -1534,6 +1534,49 @@ fn opencode_thaw_turns_off_its_update_dialog() {
         "{}",
         lines[1]
     );
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}
+
+/// Review of 69d0be4 #6: keys typed while a freeze waits for a slow agent normally thaw the
+/// pod at once. When the agent deleted its chat as it exited, they must not go into a new
+/// chat the user did not ask for: the frozen screen stays and says what happened.
+#[test]
+fn keys_held_at_a_slow_freeze_do_not_open_a_new_chat_when_the_chat_was_deleted() {
+    let s = Scratch::new();
+    let proj = s.dir.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    let gh = s.dir.join("gh");
+    let chat = gh.join("tmp/p/chats/session-a.jsonl");
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "gemini"]);
+    // exits 3 s after the SIGTERM: after the 2 s wait, before the freeze lapses at 4 s
+    cmd.current_dir(&proj)
+        .env("CRYOPOD_GEMINI_HOME", &gh)
+        .env("FAKE_RM_ON_TERM", &chat)
+        .env("FAKE_TERM_DELAY", "3s")
+        .env("CRYOPOD_TERM_WAIT", "2s");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let cwd = pod_file(&s, &id)["cwd"].as_str().unwrap().to_owned();
+    fs::create_dir_all(chat.parent().unwrap()).unwrap();
+    fs::write(gh.join("tmp/p/.project_root"), &cwd).unwrap();
+    let start = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let head = serde_json::json!({"sessionId": "g-1", "startTime": start, "kind": "main"});
+    fs::write(&chat, format!("{head}\n")).unwrap();
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("did not exit within 2 s"), "freeze: {out}");
+    pty.master
+        .try_clone()
+        .unwrap()
+        .write_all(b"yes go ahead\r")
+        .unwrap();
+    pty.wait_for("deleted this chat");
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(starts(&s), 1, "the held keys started a new chat");
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }

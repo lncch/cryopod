@@ -8,9 +8,29 @@ use super::{
     born_after, from_unix_ms, list, open_ro, pick, rows, unix_ms, Agent, Base, FindError, Info,
     PodView, Row,
 };
-use crate::help::{self, Positionals};
+use crate::help::{self, Kind, Positionals};
 
 pub(super) struct Codex(pub(super) Base);
+
+/// The `-c` value a thaw adds: codex's update menu would eat the thaw key.
+const UPDATE_OFF: &str = "check_for_update_on_startup=false";
+
+/// `args` without a `-c`/`--config` pair that sets [`UPDATE_OFF`] (a thaw added it before).
+fn without_update_off(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        let pair = matches!(a.as_str(), "-c" | "--config")
+            && args.get(i + 1).is_some_and(|v| v == UPDATE_OFF);
+        if pair {
+            i += 2;
+        } else {
+            out.push(a.clone());
+            i += 1;
+        }
+    }
+    out
+}
 
 impl Codex {
     pub(super) fn new(bin: &Path, state_dir: &Path) -> Codex {
@@ -143,13 +163,17 @@ impl Agent for Codex {
                 .collect()
         };
         let mut out = vec![name.to_owned(), "resume".to_owned(), info.sid.clone()];
-        out.extend(self.0.clean(args, &extra, Positionals::Drop));
+        // a thawed pod's args already hold the switch: add it once
+        out.extend(
+            self.0
+                .clean(&without_update_off(args), &extra, Positionals::Drop),
+        );
         // its update menu opens with "Update now" selected: an Enter that thaws would run it
-        if rflags.contains_key("-c") {
-            out.extend([
-                "-c".to_owned(),
-                "check_for_update_on_startup=false".to_owned(),
-            ]);
+        let config = ["-c", "--config"]
+            .into_iter()
+            .find(|f| rflags.get(*f) == Some(&Kind::Value));
+        if let Some(f) = config {
+            out.extend([f.to_owned(), UPDATE_OFF.to_owned()]);
         }
         out
     }

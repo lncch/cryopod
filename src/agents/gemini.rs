@@ -80,12 +80,15 @@ fn same_root(proj: &Path, cwd: &str) -> bool {
     fs::read_to_string(proj.join(".project_root")).is_ok_and(|t| t.trim() == cwd)
 }
 
-/// Go's glob `session-*.json*` in the project's `chats` folder.
+/// Go's glob `session-*.json*`.
+fn is_chat_name(n: &str) -> bool {
+    n.strip_prefix("session-")
+        .is_some_and(|r| r.contains(".json"))
+}
+
+/// The chat files in the project's `chats` folder.
 fn chat_files(proj: &Path) -> Vec<PathBuf> {
-    list(&proj.join("chats"), |n| {
-        n.strip_prefix("session-")
-            .is_some_and(|r| r.contains(".json"))
-    })
+    list(&proj.join("chats"), is_chat_name)
 }
 
 #[derive(Clone)]
@@ -189,8 +192,9 @@ impl Agent for Gemini {
     }
 
     /// Gemini deletes a chat it judges not resumable as it exits (seen live: a cancelled
-    /// prompt with no reply). Gone only when this folder's project is there, its chats folder
-    /// reads, every chat file in it reads, and none is `sid`.
+    /// prompt with no reply). Gone only when this folder's project is there and its chats
+    /// folder reads in full (one pass), with every chat file naming a session other than
+    /// `sid`. Anything cryopod cannot read means it cannot tell.
     fn session_gone(&self, home: Option<&Path>, cwd: &str, sid: &str) -> bool {
         let Some(home) = home.map(Path::to_path_buf).or_else(|| self.home()) else {
             return false;
@@ -200,15 +204,26 @@ impl Agent for Gemini {
             if !same_root(&proj, cwd) {
                 continue;
             }
-            match fs::read_dir(proj.join("chats")) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return false,
-                _ => {}
-            }
             project = true;
-            for path in chat_files(&proj) {
-                match read_head(&path) {
-                    Some(h) if h.session_id != sid => {}
-                    _ => return false, // this chat, or one cryopod cannot read
+            let entries = match fs::read_dir(proj.join("chats")) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return false,
+            };
+            for entry in entries {
+                let Some(name) = entry
+                    .as_ref()
+                    .ok()
+                    .and_then(|e| e.file_name().into_string().ok())
+                else {
+                    return false;
+                };
+                if !is_chat_name(&name) {
+                    continue;
+                }
+                match read_head(&proj.join("chats").join(&name)) {
+                    Some(h) if !h.session_id.is_empty() && h.session_id != sid => {}
+                    _ => return false, // this chat, or one cryopod cannot rule out
                 }
             }
         }

@@ -103,8 +103,10 @@ func main() {
 	}
 	var envKeys []string // names only: the e2e suite checks that no CRYOPOD_POD or inherited FAKE_* leaks in
 	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "CRYOPOD_") || strings.HasPrefix(k, "FAKE_") || strings.HasPrefix(k, "OPENCODE_") {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "CRYOPOD_") || strings.HasPrefix(k, "FAKE_") {
 			envKeys = append(envKeys, k)
+		} else if strings.HasPrefix(k, "OPENCODE_") {
+			envKeys = append(envKeys, kv) // a switch the pod sets: its value matters
 		}
 	}
 	logEntry(map[string]any{"argv": args, "sid": sid, "pid": pid, "ppid": os.Getppid(), "env": envKeys})

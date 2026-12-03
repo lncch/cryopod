@@ -660,6 +660,15 @@ fn gemini_session_gone_only_when_the_folder_has_no_such_chat() {
     );
 }
 
+/// Review of 69d0be4 #1: a chat file that parses but names no session cannot be ruled out as
+/// the pod's chat, so cryopod cannot tell, and keeps the resume.
+#[test]
+fn gemini_session_gone_cannot_tell_with_a_chat_that_names_no_session() {
+    let home = TempDir::new();
+    gemini_chat(&home, "p1", "/w", "session-a.jsonl", "", now());
+    assert!(!gemini().session_gone(Some(home.path()), "/w", "g-1"));
+}
+
 /// Live test 2026-12-04: opencode 1.18 shows an update dialog on start, which eats the key
 /// that thaws it. The thaw sets opencode's own switch; a first start keeps the user's env.
 #[test]
@@ -1106,6 +1115,69 @@ fn codex_thaw_turns_off_the_update_menu_when_resume_takes_c() {
             "-c",
             "check_for_update_on_startup=false"
         ]
+    );
+}
+
+/// Codex with `resume`'s help set to `resume_help`.
+fn codex_resume_help(resume_help: &'static str) -> Codex {
+    let mut a = codex();
+    a.0.load = Box::new(move |sub| {
+        help::parse(
+            if sub.is_empty() {
+                CODEX_HELP
+            } else {
+                resume_help
+            },
+            "codex",
+        )
+    });
+    a
+}
+
+/// Review of 69d0be4 #2 and #3: a thawed pod's args already hold the switch, so the next
+/// freeze must not add it twice; and only a `-c` or `--config` that takes a value is used.
+#[test]
+fn codex_update_switch_once_per_resume_and_only_as_a_config_flag() {
+    let info = Info {
+        sid: "S".into(),
+        ..Info::default()
+    };
+    let both = codex_resume_help("Options:\n  -c, --config <key=value>  c\n  -m, --model <M>  m\n");
+    let thawed = strings(&[
+        "resume",
+        "OLD",
+        "-c",
+        "model_reasoning_effort=low",
+        "-c",
+        "check_for_update_on_startup=false",
+    ]);
+    assert_eq!(
+        both.resume_argv("codex", &thawed, &info),
+        [
+            "codex",
+            "resume",
+            "S",
+            "-c",
+            "model_reasoning_effort=low",
+            "-c",
+            "check_for_update_on_startup=false"
+        ]
+    );
+    let long = codex_resume_help("Options:\n  --config <key=value>  c\n");
+    assert_eq!(
+        long.resume_argv("codex", &[], &info),
+        [
+            "codex",
+            "resume",
+            "S",
+            "--config",
+            "check_for_update_on_startup=false"
+        ]
+    );
+    let switch = codex_resume_help("Options:\n  -c, --continue  keep going\n");
+    assert_eq!(
+        switch.resume_argv("codex", &[], &info),
+        ["codex", "resume", "S"]
     );
 }
 
