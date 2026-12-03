@@ -359,6 +359,52 @@ impl Unsent {
     }
 }
 
+/// Whether a stdin chunk holds only terminal replies: DA (`CSI ? c`, `CSI > c`), CPR, DECRPM,
+/// window reports, Kitty flags (`CSI ? u`) and OSC/DCS/APC strings. Keys, focus and mouse
+/// reports are not replies. A reply split across chunks is not seen as one.
+pub(crate) fn only_replies(mut b: &[u8]) -> bool {
+    if b.is_empty() {
+        return false;
+    }
+    while !b.is_empty() {
+        let Some(n) = reply_len(b) else {
+            return false;
+        };
+        b = &b[n..];
+    }
+    true
+}
+
+/// The length of the terminal reply that starts `b`, if one does.
+fn reply_len(b: &[u8]) -> Option<usize> {
+    match b {
+        [0x1b, b'[', rest @ ..] => {
+            let end = rest.iter().position(|c| (0x40..=0x7e).contains(c))?;
+            let p = &rest[..end];
+            let reply = match rest[end] {
+                b'c' => matches!(p.first(), Some(b'?' | b'>')),
+                b'R' | b't' => !p.is_empty(),
+                b'y' => p.ends_with(b"$"),
+                b'u' => p.first() == Some(&b'?'),
+                _ => false,
+            };
+            reply.then_some(end + 3)
+        }
+        [0x1b, b']' | b'P' | b'_', rest @ ..] => {
+            for (i, &c) in rest.iter().enumerate().take(MAX_STRING) {
+                if c == 0x07 {
+                    return Some(i + 3);
+                }
+                if c == 0x1b {
+                    return (rest.get(i + 1) == Some(&b'\\')).then_some(i + 4);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Whether a line's known bytes start like `/loop` or `/schedule`: the first word is at least
 /// `/lo` or `/sc` and fits one of them (`/lo` Tab-completed) or extends it (`/loop5m`).
 fn looks_like_schedule(line: &[u8]) -> bool {
@@ -552,6 +598,39 @@ mod tests {
         let mut u = Unsent::new();
         u.feed(b"abc\x1b[100;1:3u");
         assert!(u.pending(), "a release must not clear typed text");
+    }
+
+    /// Terminal replies (DA, CPR, DECRPM, window reports, Kitty flags, OSC and DCS strings) pass
+    /// a thawing agent's key queue; keys, focus and mouse reports do not.
+    #[test]
+    fn only_replies_table() {
+        for (input, want) in [
+            (&b"\x1b[?62;22c"[..], true),
+            (b"\x1b[>1;10;0c", true),
+            (b"\x1b[12;40R", true),
+            (b"\x1b[?2026;2$y", true),
+            (b"\x1b[8;50;120t", true),
+            (b"\x1b[?1u\x1b[?62c", true),
+            (b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07", true),
+            (b"\x1b]11;rgb:0/0/0\x1b\\", true),
+            (b"\x1bP>|kitty(0.36)\x1b\\", true),
+            (b"", false),
+            (b"a", false),
+            (b"\x1b[?62;22ca", false),
+            (b"\x1b[13u", false),
+            (b"\x1b[I", false),
+            (b"\x1b[<0;10;5M", false),
+            (b"\x1b[A", false),
+            (b"\x1b]11;rgb", false),
+            (b"\x1b[?62;22", false),
+        ] {
+            assert_eq!(
+                only_replies(input),
+                want,
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+        }
     }
 
     #[test]

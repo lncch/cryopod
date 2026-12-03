@@ -16,7 +16,7 @@ use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 use super::proxy::{self, Proc, Sinks};
 use super::safety::{self, Force, UserPin};
 use super::screen::{self, CLEAR, FOCUS_IN, FOCUS_OUT};
-use super::unsent::Unsent;
+use super::unsent::{only_replies, Unsent};
 use crate::agents::{self, Agent, FindError, Info, PodView};
 use crate::config::Config;
 use crate::procs::{self, Table};
@@ -424,6 +424,14 @@ impl Loop {
             return;
         }
         if self.waking {
+            // The terminal's answer to the new agent's startup query goes now: agents wait for
+            // it briefly (qwen-code 200 ms), and the queue waits for their output to go quiet.
+            if only_replies(&b) {
+                if let Some(c) = &self.cur {
+                    c.send(b);
+                }
+                return;
+            }
             self.queue.extend_from_slice(&b);
             return;
         }

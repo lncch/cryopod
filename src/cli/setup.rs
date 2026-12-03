@@ -54,15 +54,42 @@ fn rc_files(shell: &str, home: &Path) -> Option<Vec<PathBuf>> {
         "zsh" => Some(vec![home.join(".zshrc")]),
         "bash" => {
             let mut fs = vec![home.join(".bashrc")];
-            let bp = home.join(".bash_profile");
-            if cfg!(target_os = "macos") && fs::read(&bp).is_ok_and(|b| !contains(&b, b".bashrc")) {
-                fs.push(bp);
+            // a login bash (Terminal.app) reads only the first of these that exists
+            let login = [".bash_profile", ".bash_login", ".profile"]
+                .iter()
+                .map(|f| home.join(f))
+                .find_map(|f| fs::read(&f).ok().map(|b| (f, b)));
+            if let Some((f, b)) = login.filter(|_| cfg!(target_os = "macos")) {
+                if !contains(&b, b".bashrc") {
+                    fs.push(f);
+                }
             }
             Some(fs)
         }
         "fish" => Some(vec![home.join(".config").join("fish").join("config.fish")]),
         _ => None,
     }
+}
+
+/// The agent aliases a shell file already defines: (agent, the line).
+fn own_aliases(rc: &[u8]) -> Vec<(&'static str, String)> {
+    let mut found = Vec::new();
+    for line in String::from_utf8_lossy(rc).lines() {
+        let t = line.trim_start();
+        let Some(rest) = t.strip_prefix("alias ") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        for n in agents::names() {
+            if rest
+                .strip_prefix(n)
+                .is_some_and(|a| a.starts_with('=') || a.starts_with(' '))
+            {
+                found.push((n, t.to_owned()));
+            }
+        }
+    }
+    found
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -188,6 +215,14 @@ fn setup_run(
             continue;
         }
         let _ = writeln!(out, "Add this to {shown}:\n\n{}", block_text(name));
+        for (n, line) in own_aliases(&old) {
+            let _ = writeln!(
+                out,
+                "Note: {shown} already has its own alias for {n}: {line}\n\
+                 The line that comes last wins. To keep your flags under cryopod, write:\n  \
+                 alias {n}='cryopod run {n} <your flags>'\n"
+            );
+        }
         if !yes {
             let Input::Terminal(r) = &mut input else {
                 let _ = writeln!(
@@ -254,6 +289,8 @@ fn uninstall_run(home: &Path, out: &mut dyn Write) -> i32 {
         ".zshrc",
         ".bashrc",
         ".bash_profile",
+        ".bash_login",
+        ".profile",
         ".config/fish/config.fish",
     ] {
         let f = home.join(f);
@@ -462,6 +499,69 @@ mod tests {
             "symlink replaced"
         );
         assert!(!target.exists(), "wrote through a dangling symlink");
+    }
+
+    /// A login bash (Terminal.app on macOS) reads the first of `.bash_profile`, `.bash_login` and
+    /// `.profile`. When that file does not load `.bashrc`, it gets the block too.
+    #[test]
+    fn setup_bash_writes_the_login_file_bash_reads() {
+        let mac = cfg!(target_os = "macos");
+        for (files, want_login) in [
+            (&[(".profile", "export P=1\n")][..], Some(".profile")),
+            (
+                &[(".bash_login", "x\n"), (".profile", "y\n")],
+                Some(".bash_login"),
+            ),
+            (
+                &[(".bash_profile", ". ~/.bashrc\n"), (".profile", "y\n")],
+                None,
+            ),
+            (&[], None),
+        ] {
+            let home = TempDir::new();
+            for (f, body) in files {
+                fs::write(home.path().join(f), body).expect("write");
+            }
+            setup_with(home.path(), "/bin/bash", None, &["--yes"]);
+            assert!(read(&home.path().join(".bashrc")).contains(START_MARKER));
+            for f in [".bash_profile", ".bash_login", ".profile"] {
+                let got = fs::read_to_string(home.path().join(f)).unwrap_or_default();
+                let want = mac && want_login == Some(f);
+                assert_eq!(got.contains(START_MARKER), want, "{files:?}: {f}");
+            }
+            let (_, out) = uninstall(home.path());
+            for f in [".bashrc", ".bash_profile", ".bash_login", ".profile"] {
+                let got = fs::read_to_string(home.path().join(f)).unwrap_or_default();
+                assert!(!got.contains(START_MARKER), "{f} kept the block: {out}");
+            }
+        }
+    }
+
+    /// The shell file's own alias for an agent: the line that comes last wins, so say so.
+    #[test]
+    fn setup_warns_about_an_own_agent_alias() {
+        let home = TempDir::new();
+        let rc = home.path().join(".zshrc");
+        fs::write(
+            &rc,
+            "alias claude=\"claude --model opus\"\n  alias goose='goose session'\n# alias codex=x\nalias claudex=y\n",
+        )
+        .expect("write");
+        let (_, out) = setup_with(home.path(), "/bin/zsh", None, &["--yes"]);
+        assert!(
+            out.contains(
+                "already has its own alias for claude: alias claude=\"claude --model opus\""
+            ) && out.contains("alias claude='cryopod run claude <your flags>'")
+                && out.contains("already has its own alias for goose"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("alias for codex") && !out.contains("alias for claudex"),
+            "{out}"
+        );
+        let home = TempDir::new();
+        let (_, out) = setup_with(home.path(), "/bin/zsh", None, &["--yes"]);
+        assert!(!out.contains("its own alias"), "{out}");
     }
 
     #[test]

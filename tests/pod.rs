@@ -1338,3 +1338,43 @@ fn held_keys_flush_when_the_freeze_lapses() {
         fs::read_to_string(s.log())
     );
 }
+
+/// After a thaw the pod queues keys until the new agent's output goes quiet (300 ms). A terminal
+/// reply to the agent's startup query must not wait with them: qwen-code gives its Kitty probe
+/// 200 ms (`kittyProtocolDetector.ts`), then types the late reply into its prompt.
+#[test]
+fn terminal_replies_reach_a_thawing_agent_at_once() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut child = pty.spawn(s.cmd(&["run", "claude"]));
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "freeze: {out}");
+    pty.wait_for("Press any key to thaw");
+    let out = cli(&s, &["thaw", &id]);
+    assert!(out.contains("thawed"), "thaw: {out}");
+    // the second agent is raw once it prints READY; the terminal answers its query then
+    let deadline = Instant::now() + WAIT;
+    while pty.output().matches("READY").count() < 2 {
+        assert!(Instant::now() < deadline, "no second READY");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let sent = Instant::now();
+    pty.master
+        .try_clone()
+        .unwrap()
+        .write_all(b"\x1b[?62;22c\x1b[?1u")
+        .unwrap();
+    while !input_after_start(&s, 2, "62;22c") {
+        assert!(Instant::now() < deadline, "the reply never arrived");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let took = sent.elapsed();
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    let _ = wait_exit(&mut child);
+    assert!(
+        took < Duration::from_millis(150),
+        "the reply reached the agent after {took:?}"
+    );
+}

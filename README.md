@@ -38,6 +38,13 @@ cryopod setup
 `setup` shows the lines it will add to your shell file and asks first. It adds one alias per
 agent on your PATH (`alias claude='cryopod run claude'`), so you keep typing `claude`.
 Only sessions started this way can be frozen. `cryopod uninstall` removes the lines.
+For bash on macOS it also adds them to the login file bash reads (`~/.bash_profile`,
+`~/.bash_login` or `~/.profile`) when that file does not load `~/.bashrc`. If your shell file
+already has its own alias for an agent (`alias claude='claude --model opus'`), whichever line
+comes last wins; `setup` points it out. Keep your flags with
+`alias claude='cryopod run claude --model opus'`. In zsh and bash, a function named like an
+agent (`goose() { ... }`) must come before the cryopod lines, or be written
+`function goose { ... }`.
 
 No brew? Use `curl -fsSL https://raw.githubusercontent.com/lncch/cryopod/main/install.sh | sh`,
 or a binary from [Releases](https://github.com/lncch/cryopod/releases) (macOS needs

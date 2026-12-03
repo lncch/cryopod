@@ -957,8 +957,24 @@ has a test that failed first.
 7. A config file that cannot be read as TOML is still ignored, but cryopod now prints why.
    `install.sh` takes `CRYOPOD_VERSION=0.5.0` without the `v`.
 
-Left open, written in the README limits: cursor-agent's in-agent `/resume` into another
-folder's chat (a guard across all folders would block every pod while any older chat elsewhere
-is in use). Not fixed and not documented yet: terminal replies to a thawed agent's startup
-queries wait up to 300 ms with the queued keys; `cryopod setup` replaces a user's own alias of
-the same name; bash on macOS with only `~/.profile` never loads the aliases.
+8. **Terminal replies after a thaw** waited with the queued keys until the agent's output went
+   quiet (300 ms or more). qwen-code gives its Kitty probe 200 ms
+   (`packages/cli/src/ui/utils/kittyProtocolDetector.ts:120-123`), so after a thaw it started
+   without Kitty keys and the late reply landed in its prompt. A stdin chunk made only of
+   replies (DA, CPR, DECRPM, window reports, `CSI ? u`, OSC/DCS/APC strings) now goes straight
+   to the agent; keys, focus and mouse reports still wait. A reply split across chunks still
+   waits. Tests: `terminal_replies_reach_a_thawing_agent_at_once` (313 ms before),
+   `only_replies_table`.
+9. **bash on macOS**: setup wrote `~/.bash_profile` only if it existed. A login bash reads the
+   first of `.bash_profile`, `.bash_login` and `.profile`; that one now gets the block when it
+   does not load `.bashrc`, and uninstall cleans all three. Test:
+   `setup_bash_writes_the_login_file_bash_reads`.
+10. **The user's own alias for an agent** (`alias claude='claude --model opus'`): the last line
+    wins, silently. `setup` now names it and shows `alias claude='cryopod run claude <your
+    flags>'`. `cryopod alias` output is unchanged (the Go goldens pin it). Test:
+    `setup_warns_about_an_own_agent_alias`.
+
+Left open, written in the README: cursor-agent's in-agent `/resume` into another folder's chat
+(a guard across all folders would block every pod while any older chat elsewhere is in use),
+and a zsh or bash function named like an agent defined after the cryopod block (zsh expands
+the alias inside `goose() {`; setup cannot see lines added later).
