@@ -77,7 +77,8 @@ fn own_aliases(rc: &[u8]) -> Vec<(&'static str, String)> {
     for line in String::from_utf8_lossy(rc).lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         // zsh `alias -s` binds a file suffix, not a command
-        if words.first() != Some(&"alias") || words.contains(&"-s") {
+        let mut flags = words.iter().skip(1).take_while(|w| w.starts_with('-'));
+        if words.first() != Some(&"alias") || flags.any(|w| *w == "-s") {
             continue;
         }
         let args: Vec<&str> = words[1..]
@@ -551,7 +552,7 @@ mod tests {
         let rc = home.path().join(".zshrc");
         fs::write(
             &rc,
-            "alias claude=\"claude --model opus\"\n  alias goose='goose session'\n# alias codex=x\nalias claudex=y\nalias\tcrush='crush -y'\nalias -g droid='droid --auto'\nalias ll='ls -la' qwen='qwen -y'\nalias -s kimi=less\nalias gemini\n",
+            "alias claude=\"claude --model opus\"\n  alias goose='goose session'\n# alias codex=x\nalias claudex=y\nalias\tcrush='crush -y'\nalias -g droid='droid --auto'\nalias ll='ls -la' qwen='qwen -y'\nalias -s kimi=less\nalias gemini\nalias opencode='opencode -s x'\n",
         )
         .expect("write");
         let (_, out) = setup_with(home.path(), "/bin/zsh", None, &["--yes"]);
@@ -562,7 +563,8 @@ mod tests {
                 && out.contains("already has its own alias for goose")
                 && out.contains("already has its own alias for crush")
                 && out.contains("already has its own alias for droid")
-                && out.contains("already has its own alias for qwen"),
+                && out.contains("already has its own alias for qwen")
+                && out.contains("already has its own alias for opencode"),
             "{out}"
         );
         assert!(

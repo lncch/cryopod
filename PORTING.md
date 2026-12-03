@@ -1001,6 +1001,9 @@ recorded id now expects a refusal. DECXCPR answers (`CSI ? row ; col R`) count a
 alias note no longer fires on zsh `alias -s` or a bare `alias name`, and sees every
 `name=value` on a line.
 
+Round 3 (whole change since v0.5.0): "No release blockers found." Its one note, a ` -s ` inside
+an alias value hiding the alias note, is fixed.
+
 Left open, written in the README: cursor-agent's in-agent `/resume` into another folder's chat
 (a guard across all folders would block every pod while any older chat elsewhere is in use),
 and a zsh or bash function named like an agent defined after the cryopod block (zsh expands
