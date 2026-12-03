@@ -156,8 +156,10 @@ pub(super) struct Loop {
     /// A lone q (or Q) and when it arrived: it closes the pod unless keys follow within [`Q_QUIET`].
     q: Option<(Instant, u8)>,
     pending: Option<Pending>,
-    /// Tick checks read ps and the session store off the loop, so keys never wait on them.
-    gathering: bool,
+    /// Gathers (tick, check and freeze) not answered yet. Checks read ps and the session store
+    /// off the loop, so keys never wait on them. Ticks wait for all of them: a tick's gather
+    /// started later can finish first and would make a freeze's facts stale.
+    gathering: usize,
     /// Gathers started so far; each gets the next number.
     gathers: u64,
     /// The newest gather whose facts were acted on.
@@ -210,7 +212,7 @@ impl Loop {
             drawn_at: None,
             q: None,
             pending: None,
-            gathering: false,
+            gathering: 0,
             gathers: 0,
             applied: 0,
             last_gather: None,
@@ -345,7 +347,7 @@ impl Loop {
                 Event::Signal(_) => {}
                 Event::Tick => self.tick(),
                 Event::Facts(f) => {
-                    self.gathering = false;
+                    self.gathering = self.gathering.saturating_sub(1);
                     self.tick_facts(&f);
                     drop(f);
                     sys::release_free_memory(); // the process table's pages
@@ -362,6 +364,7 @@ impl Loop {
                     }
                 }
                 Event::ControlFacts(req, reply, f) => {
+                    self.gathering = self.gathering.saturating_sub(1);
                     let _ = reply.send(self.control_with_facts(&req, &f));
                     drop(f);
                     sys::release_free_memory(); // the process table's pages
@@ -704,7 +707,7 @@ impl Loop {
 
     /// Starts a check in the background; [`Loop::tick_facts`] acts on it in the loop.
     fn tick(&mut self) {
-        if self.cur.is_none() || self.waking || self.gathering {
+        if self.cur.is_none() || self.waking || self.gathering > 0 {
             return;
         }
         if self.set.cfg.idle_minutes <= 0.0
@@ -712,7 +715,6 @@ impl Loop {
         {
             return;
         }
-        self.gathering = true;
         self.last_gather = Some(Instant::now());
         self.gather_in_background(None);
     }
@@ -722,6 +724,7 @@ impl Loop {
     /// event: for a tick, or for the control request `reply` carries.
     fn gather_in_background(&mut self, control: Option<(Request, Sender<Reply>)>) {
         self.gathers += 1;
+        self.gathering += 1;
         let (agent, p, generation) = (Arc::clone(&self.agent), self.p.clone(), self.generation);
         let (prompt_since, seq) = (self.prompt_since, self.gathers);
         let mut delay = self.set.test_gather_delay;
