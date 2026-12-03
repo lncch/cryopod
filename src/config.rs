@@ -88,10 +88,42 @@ fn fmt_num(v: f64) -> String {
 }
 
 pub(crate) fn save_file_at(p: &Path, f: &File) -> io::Result<()> {
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent)?;
+    // write through a symlink to its file, and replace it whole: never a half-written file
+    let p = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = p.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+    let done = fs::write(&tmp, format_file(f)).and_then(|()| fs::rename(&tmp, &p));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    fs::write(p, format_file(f))
+    done
+}
+
+/// Why `set_in` failed: a bad key or value (the user's), or the file system.
+#[derive(Debug)]
+pub(crate) enum SetError {
+    Input(String),
+    Io(String),
+}
+
+/// Sets one key in the file at `p`. The file is rewritten from what cryopod reads, so comments
+/// and lines it does not know would be lost: then the old file is copied to `<p>.bak` first.
+/// Returns the backup's path when one was written.
+pub(crate) fn set_in(p: &Path, key: &str, value: &str) -> Result<Option<PathBuf>, SetError> {
+    let mut f = load_file_at(p).map_err(SetError::Io)?;
+    set_key(&mut f, key, value).map_err(SetError::Input)?;
+    let old = fs::read_to_string(p).unwrap_or_default();
+    let io = |e: io::Error| SetError::Io(format!("{}: {e}", p.display()));
+    let mut backup = None;
+    let kept = load_file_at(p).map(|f| format_file(&f)).unwrap_or_default();
+    if !old.is_empty() && old != kept {
+        let bak = p.with_extension("toml.bak");
+        fs::copy(p, &bak).map_err(io)?;
+        backup = Some(bak);
+    }
+    save_file_at(p, &f).map_err(io)?;
+    Ok(backup)
 }
 
 fn parse_idle(value: &str) -> Result<f64, String> {
@@ -100,7 +132,9 @@ fn parse_idle(value: &str) -> Result<f64, String> {
         .parse()
         .map_err(|_| format!("bad idle_minutes: {value} (expected a number >= 0)"))?;
     if !v.is_finite() || v < 0.0 {
-        return Err(format!("bad idle_minutes: {value} (expected a number >= 0)"));
+        return Err(format!(
+            "bad idle_minutes: {value} (expected a number >= 0)"
+        ));
     }
     Ok(v)
 }
@@ -339,6 +373,30 @@ mod tests {
         std::env::remove_var("XDG_CONFIG_HOME");
     }
 
+    /// `config set` rewrites the file from what cryopod reads: comments and lines it does not
+    /// know would be lost, so the old file is kept first. A file in its own format is not.
+    #[test]
+    fn set_in_keeps_a_backup_when_the_rewrite_drops_text() {
+        let d = TempDir::new();
+        let p = d.path().join("cryopod/config.toml");
+        fs::create_dir_all(d.path().join("cryopod")).expect("mkdir");
+        let old = "# keep me\nidle_minutes = 30\nmystery = 1\n";
+        fs::write(&p, old).expect("write");
+        let bak = set_in(&p, "wake_on_focus", "true").expect("set");
+        let bak = bak.expect("a backup when text would be lost");
+        assert_eq!(fs::read_to_string(&bak).expect("read bak"), old);
+        let f = load_file_at(&p).expect("reload");
+        assert_eq!(f.top.wake_on_focus, Some(true));
+        assert_eq!(f.top.idle_minutes, Some(30.0));
+        // now in cryopod's own format: no second backup
+        assert_eq!(set_in(&p, "idle_minutes", "45").expect("set"), None);
+        assert!(set_in(&p, "idle_minutes", "-1").is_err());
+        assert_eq!(
+            get_key(&load_file_at(&p).expect("reload"), "idle_minutes").expect("get"),
+            "45"
+        );
+    }
+
     #[test]
     fn set_and_get_keys_roundtrip_on_disk() {
         let d = TempDir::new();
@@ -350,14 +408,28 @@ mod tests {
         save_file_at(&p, &f).expect("save");
 
         let reloaded = load_file_at(&p).expect("reload");
-        assert_eq!(get_key(&reloaded, "idle_minutes").expect("get"), "45", "top idle");
-        assert_eq!(get_key(&reloaded, "wake_on_focus").expect("get"), "true", "wake");
+        assert_eq!(
+            get_key(&reloaded, "idle_minutes").expect("get"),
+            "45",
+            "top idle"
+        );
+        assert_eq!(
+            get_key(&reloaded, "wake_on_focus").expect("get"),
+            "true",
+            "wake"
+        );
         assert_eq!(
             get_key(&reloaded, "agents.codex.idle_minutes").expect("get"),
             "20",
             "codex idle"
         );
-        assert!(set_key(&mut f, "idle_minutes", "-5").is_err(), "negative rejected");
-        assert!(set_key(&mut f, "bad.key", "1").is_err(), "unknown key rejected");
+        assert!(
+            set_key(&mut f, "idle_minutes", "-5").is_err(),
+            "negative rejected"
+        );
+        assert!(
+            set_key(&mut f, "bad.key", "1").is_err(),
+            "unknown key rejected"
+        );
     }
 }

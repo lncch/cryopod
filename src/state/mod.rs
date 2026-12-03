@@ -55,16 +55,8 @@ pub(crate) struct Pod {
     #[serde(with = "gotime")]
     pub(crate) idle_since: Option<OffsetDateTime>,
     /// True when the user pinned this pod so it will not auto-freeze.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "<&bool as std::ops::Not>::not")]
     pub(crate) pinned: bool,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if passes a reference"
-)]
-fn is_false(b: &bool) -> bool {
-    !*b
 }
 
 /// Global auto-freeze pause state stored in `<state_dir>/paused`.

@@ -100,10 +100,7 @@ pub(super) fn prune(args: &[String]) -> i32 {
         })
         .collect();
     if targets.is_empty() {
-        out(&format!(
-            "No frozen pods older than {}.\n",
-            ago(min_idle)
-        ));
+        out(&format!("No frozen pods older than {}.\n", ago(min_idle)));
         return 0;
     }
     let mut closed = 0usize;
@@ -167,7 +164,11 @@ mod tests {
     #[test]
     fn close_and_prune_validate_args() {
         assert_eq!(close(&args(&[])), 2, "close needs ids");
-        assert_eq!(close(&args(&["--bogus", "123"])), 2, "close rejects bad flag");
+        assert_eq!(
+            close(&args(&["--bogus", "123"])),
+            2,
+            "close rejects bad flag"
+        );
         assert_eq!(prune(&args(&["--idle"])), 2, "prune --idle needs value");
         assert_eq!(prune(&args(&["--force"])), 2, "prune rejects --force");
     }

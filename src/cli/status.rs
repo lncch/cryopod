@@ -43,7 +43,12 @@ pub(super) fn status(args: &[String]) -> i32 {
         }
     };
     let ps = state::pause_state();
-    let sum = summarize(&pods, ps, SystemTime::now(), &config::config_path().display().to_string());
+    let sum = summarize(
+        &pods,
+        ps,
+        SystemTime::now(),
+        &config::config_path().display().to_string(),
+    );
     if as_json {
         match serde_json::to_string_pretty(&sum) {
             Ok(s) => out(&format!("{s}\n")),

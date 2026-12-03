@@ -1231,3 +1231,72 @@ fn crush_pod_freezes_into_the_session_of_its_prompt() {
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
+
+/// `cryopod pause` stops auto-freeze for every pod until `cryopod resume`.
+#[test]
+fn pause_stops_auto_freeze_until_resume() {
+    let s = Scratch::new();
+    assert!(cli(&s, &["pause"]).contains("paused"));
+    assert!(cli(&s, &["status", "--json"]).contains("\"paused\": true"));
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    cmd.env("CRYOPOD_IDLE_MINUTES", "0.02").env("CRYOPOD_TICK", "1s");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    thread::sleep(Duration::from_secs(4));
+    let froze_while_paused = pty.output().contains("Press any key to thaw");
+    assert!(cli(&s, &["resume"]).contains("resumed"));
+    if !froze_while_paused {
+        pty.wait_for("Press any key to thaw");
+    }
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    let _ = wait_exit(&mut child);
+    assert!(!froze_while_paused, "auto-froze while paused");
+}
+
+/// A pinned pod neither auto-freezes nor freezes on a plain `freeze`; unpinned, it does.
+#[test]
+fn pin_keeps_a_pod_awake_until_unpin() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    cmd.env("CRYOPOD_IDLE_MINUTES", "0.1").env("CRYOPOD_TICK", "1s");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    assert!(cli(&s, &["pin", &id]).contains("pinned"));
+    thread::sleep(Duration::from_secs(9));
+    let froze = pty.output().contains("Press any key to thaw");
+    let manual = cli(&s, &["freeze", &id, "--min-idle", "0s"]);
+    let listed = cli(&s, &["list"]);
+    assert!(cli(&s, &["unpin", &id]).contains("unpinned"));
+    if !froze {
+        pty.wait_for("Press any key to thaw");
+    }
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    let _ = wait_exit(&mut child);
+    assert!(!froze, "a pinned pod auto-froze");
+    assert!(manual.contains("pinned by user"), "freeze: {manual}");
+    assert!(listed.contains("pinned by user"), "list: {listed}");
+}
+
+/// `close` refuses an awake pod without --force, and ends a frozen one with its resume command.
+#[test]
+fn close_ends_a_frozen_pod() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut child = pty.spawn(s.cmd(&["run", "claude"]));
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["close", &id]);
+    assert!(out.contains("pod is awake"), "close awake: {out}");
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "freeze: {out}");
+    pty.wait_for("Press any key to thaw");
+    let out = cli(&s, &["close", &id]);
+    assert!(out.contains("closed"), "close: {out}");
+    let code = wait_exit(&mut child);
+    assert_eq!(code.code(), Some(0));
+    pty.wait_for("Closed by `cryopod close`");
+    assert_eq!(starts(&s), 1, "close must not thaw the agent");
+}

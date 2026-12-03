@@ -48,25 +48,31 @@ pub(super) fn config_cmd(args: &[String]) -> i32 {
                 }
             }
         }
-        "set" if rest.len() == 2 => {
-            let mut f = match config::load_file_at(&path) {
-                Ok(f) => f,
-                Err(e) => {
-                    eprintln!("cryopod: {e}");
-                    return 1;
+        "set" if rest.len() == 2 => match config::set_in(&path, &rest[0], &rest[1]) {
+            Ok(backup) => {
+                if let Some(b) = backup {
+                    out(&format!(
+                        "Your old file (comments and other lines are not kept) is at {}\n",
+                        b.display()
+                    ));
                 }
-            };
-            if let Err(e) = config::set_key(&mut f, &rest[0], &rest[1]) {
+                out(&format!(
+                    "Set {} = {} in {}\n",
+                    rest[0],
+                    rest[1],
+                    path.display()
+                ));
+                0
+            }
+            Err(config::SetError::Input(e)) => {
                 eprintln!("cryopod: {e}");
-                return 2;
+                2
             }
-            if let Err(e) = config::save_file_at(&path, &f) {
-                eprintln!("cryopod: {}: {e}", path.display());
-                return 1;
+            Err(config::SetError::Io(e)) => {
+                eprintln!("cryopod: {e}");
+                1
             }
-            out(&format!("Set {} = {} in {}\n", rest[0], rest[1], path.display()));
-            0
-        }
+        },
         _ => {
             eprintln!("{USAGE}");
             2
@@ -111,6 +117,10 @@ mod tests {
     fn config_rejects_bad_subcommands() {
         assert_eq!(config_cmd(&args(&["bogus"])), 2, "unknown subcommand");
         assert_eq!(config_cmd(&args(&["get"])), 2, "get needs key");
-        assert_eq!(config_cmd(&args(&["set", "idle_minutes"])), 2, "set needs value");
+        assert_eq!(
+            config_cmd(&args(&["set", "idle_minutes"])),
+            2,
+            "set needs value"
+        );
     }
 }
