@@ -37,8 +37,8 @@ fn copy_exe(src: &Path, dst: &Path) {
     fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
-/// Builds the Go fake agent once, as `<tmp>/fakebin/claude`, plus `notanagent`, `copilot` and
-/// `crush` links to it.
+/// Builds the Go fake agent once, as `<tmp>/fakebin/claude`, plus `notanagent`, `copilot`,
+/// `crush`, `gemini` and `opencode` links to it.
 fn fakebin() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -56,7 +56,7 @@ fn fakebin() -> &'static Path {
             "go build: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        for name in ["notanagent", "copilot", "crush"] {
+        for name in ["notanagent", "copilot", "crush", "gemini", "opencode"] {
             let link = dir.join(name);
             let _ = fs::remove_file(&link);
             symlink(dir.join("claude"), &link).expect("link the fake agent");
@@ -1426,4 +1426,114 @@ fn forget_removes_a_stale_pod_file_only() {
     assert!(!file.exists(), "the stale file is still there");
     assert!(!listed.contains(&pid), "list still shows it: {listed}");
     assert_eq!(missing.status.code(), Some(1));
+}
+
+/// The fake agent's start lines in the log, parsed.
+fn start_lines(s: &Scratch) -> Vec<serde_json::Value> {
+    fs::read_to_string(s.log())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v.get("argv").is_some())
+        .collect()
+}
+
+fn pod_file(s: &Scratch, id: &str) -> serde_json::Value {
+    let path = s.dir.join("state/pods").join(format!("{id}.json"));
+    serde_json::from_str(&fs::read_to_string(&path).expect("read the pod file"))
+        .expect("parse the pod file")
+}
+
+/// Live test 2026-12-04: Gemini 0.72 deleted a chat (a cancelled prompt, no reply) as the
+/// freeze stopped it; the thaw's `--resume` then failed ("No previous sessions found") and the
+/// pod exited. Now the pod sees the chat is gone, says so, and a key starts a new chat.
+#[test]
+fn gemini_thaw_starts_a_new_chat_when_gemini_deleted_it() {
+    let s = Scratch::new();
+    let proj = s.dir.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    let gh = s.dir.join("gh");
+    let chat = gh.join("tmp/p/chats/session-a.jsonl");
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "gemini"]);
+    cmd.current_dir(&proj)
+        .env("CRYOPOD_GEMINI_HOME", &gh)
+        .env("FAKE_RM_ON_TERM", &chat);
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let cwd = pod_file(&s, &id)["cwd"].as_str().unwrap().to_owned();
+    fs::create_dir_all(chat.parent().unwrap()).unwrap();
+    fs::write(gh.join("tmp/p/.project_root"), &cwd).unwrap();
+    let start = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let head = serde_json::json!({"sessionId": "g-1", "startTime": start, "kind": "main"});
+    fs::write(&chat, format!("{head}\n")).unwrap();
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "{out}");
+    pty.wait_for("deleted this chat");
+    let resume = pod_file(&s, &id)["resume"].to_string();
+    assert!(
+        !resume.contains("--resume"),
+        "resume of a deleted chat: {resume}"
+    );
+    pty.master.try_clone().unwrap().write_all(b"x").unwrap();
+    wait_starts(&s, 2);
+    let argv = start_lines(&s)[1]["argv"].to_string();
+    assert!(!argv.contains("--resume"), "thawed with {argv}");
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(
+        wait_exit(&mut child).code(),
+        Some(143),
+        "the pod kept running"
+    );
+}
+
+/// Live test 2026-12-04: opencode 1.18 opens on an update dialog, which ate the thaw key. The
+/// thaw sets `OPENCODE_DISABLE_AUTOUPDATE`; the first start leaves the user's env alone.
+#[test]
+fn opencode_thaw_turns_off_its_update_dialog() {
+    let s = Scratch::new();
+    let proj = s.dir.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    let sessions = s.dir.join("sessions.json");
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "opencode"]);
+    cmd.current_dir(&proj).env("FAKE_SESSIONS", &sessions);
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let cwd = pod_file(&s, &id)["cwd"].as_str().unwrap().to_owned();
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let rows = serde_json::json!([{"id": "ses_1", "title": "mine", "directory": cwd,
+        "created": ms, "updated": ms}]);
+    fs::write(&sessions, rows.to_string()).unwrap();
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "{out}");
+    pty.wait_for("Press any key to thaw");
+    pty.master.try_clone().unwrap().write_all(b"x").unwrap();
+    wait_starts(&s, 2);
+    let lines = start_lines(&s);
+    let env = |i: usize| lines[i]["env"].to_string();
+    assert!(
+        !env(0).contains("OPENCODE_DISABLE_AUTOUPDATE"),
+        "first start: {}",
+        env(0)
+    );
+    assert!(
+        env(1).contains("OPENCODE_DISABLE_AUTOUPDATE"),
+        "thaw: {}",
+        env(1)
+    );
+    assert!(
+        lines[1]["argv"].to_string().contains("ses_1"),
+        "{}",
+        lines[1]
+    );
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
 }

@@ -144,6 +144,13 @@ impl Agent for Codex {
         };
         let mut out = vec![name.to_owned(), "resume".to_owned(), info.sid.clone()];
         out.extend(self.0.clean(args, &extra, Positionals::Drop));
+        // its update menu opens with "Update now" selected: an Enter that thaws would run it
+        if rflags.contains_key("-c") {
+            out.extend([
+                "-c".to_owned(),
+                "check_for_update_on_startup=false".to_owned(),
+            ]);
+        }
         out
     }
 }

@@ -631,6 +631,48 @@ fn gemini_reads_chat_files_for_this_folder() {
     assert_eq!(find(&gemini(), &pod(Some(home.path()))).unwrap().sid, "g-1");
 }
 
+/// Live test 2026-12-04: Gemini 0.72 deletes a chat it judges not resumable (a cancelled
+/// prompt with no reply) when it exits, so a freeze can outlive its session.
+#[test]
+fn gemini_session_gone_only_when_the_folder_has_no_such_chat() {
+    let home = TempDir::new();
+    let g = gemini();
+    gemini_chat(&home, "p1", "/w", "session-a.jsonl", "g-1", now());
+    assert!(
+        !g.session_gone(Some(home.path()), "/w", "g-1"),
+        "chat is there"
+    );
+    assert!(
+        g.session_gone(Some(home.path()), "/w", "g-9"),
+        "no chat g-9"
+    );
+    fs::remove_file(home.path().join("tmp/p1/chats/session-a.jsonl")).unwrap();
+    assert!(
+        g.session_gone(Some(home.path()), "/w", "g-1"),
+        "chat deleted"
+    );
+    // no project for this folder, or no home: cryopod cannot tell, so it keeps the resume
+    assert!(!g.session_gone(Some(home.path()), "/elsewhere", "g-1"));
+    assert!(!g.session_gone(Some(&home.path().join("missing")), "/w", "g-1"));
+    assert!(
+        !codex().session_gone(Some(home.path()), "/w", "g-1"),
+        "default: kept"
+    );
+}
+
+/// Live test 2026-12-04: opencode 1.18 shows an update dialog on start, which eats the key
+/// that thaws it. The thaw sets opencode's own switch; a first start keeps the user's env.
+#[test]
+fn opencode_thaw_turns_off_the_update_dialog() {
+    let b = Path::new("");
+    assert_eq!(
+        OpenCode::new(b, b).thaw_env(),
+        [("OPENCODE_DISABLE_AUTOUPDATE", "1")]
+    );
+    assert_eq!(OpenCode::kilo(b, b).thaw_env(), [], "kilo: switch unknown");
+    assert_eq!(codex().thaw_env(), []);
+}
+
 #[test]
 fn gemini_ignores_old_session_and_falls_back_to_recorded() {
     let home = TempDir::new();
@@ -958,6 +1000,7 @@ fn resume_argv() {
                 sid: "SID".into(),
                 ..Info::default()
             },
+            // the fixture's `resume` takes no -c, so no update switch (see the codex test below)
             vec!["codex", "resume", "SID", "-m", "gpt"],
         ),
         (
@@ -974,6 +1017,22 @@ fn resume_argv() {
                 ..Info::default()
             },
             vec!["gemini", "-m", "flash", "--resume", "SID"],
+        ),
+        (
+            "gemini empty",
+            Box::new(with_help(
+                Gemini::new(b, b),
+                |a| &mut a.0,
+                GEMINI_HELP,
+                "gemini",
+            )),
+            vec!["-i", "hello", "-m", "flash"],
+            Info {
+                sid: "SID".into(),
+                empty: true,
+                ..Info::default()
+            },
+            vec!["gemini", "-m", "flash"],
         ),
         (
             "opencode",
@@ -1010,6 +1069,44 @@ fn codex_resume_drops_flags_resume_does_not_take() {
         },
     );
     assert_eq!(got, ["codex", "resume", "S", "-m", "gpt"]);
+}
+
+/// Live test 2026-12-04: codex 0.162 opens on an update menu with "Update now" selected, so
+/// an Enter that thaws would run its installer. Its `resume` takes `-c` (its help lists it),
+/// so the thaw turns the check off; a `resume` without `-c` gets nothing it would reject.
+#[test]
+fn codex_thaw_turns_off_the_update_menu_when_resume_takes_c() {
+    let mut a = codex();
+    a.0.load = Box::new(|sub| {
+        help::parse(
+            if sub.is_empty() {
+                CODEX_HELP
+            } else {
+                "Options:\n  -c, --config <key=value>  c\n  -m, --model <MODEL>  m\n"
+            },
+            "codex",
+        )
+    });
+    let got = a.resume_argv(
+        "codex",
+        &strings(&["-m", "gpt"]),
+        &Info {
+            sid: "S".into(),
+            ..Info::default()
+        },
+    );
+    assert_eq!(
+        got,
+        [
+            "codex",
+            "resume",
+            "S",
+            "-m",
+            "gpt",
+            "-c",
+            "check_for_update_on_startup=false"
+        ]
+    );
 }
 
 #[test]

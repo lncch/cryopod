@@ -15,7 +15,7 @@ use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 
 use super::proxy::{self, Proc, Sinks};
 use super::safety::{self, Force, UserPin};
-use super::screen::{self, CLEAR, FOCUS_IN, FOCUS_OUT};
+use super::screen::{self, Chat, CLEAR, FOCUS_IN, FOCUS_OUT};
 use super::unsent::{split_replies, Unsent};
 use crate::agents::{self, Agent, FindError, Info, PodView};
 use crate::config::Config;
@@ -239,7 +239,7 @@ impl Loop {
             .agent
             .preset_session(args)
             .unwrap_or_else(|| args.to_vec());
-        if let Err(e) = self.start(&first) {
+        if let Err(e) = self.start(&first, &[]) {
             eprint!("cryopod: start {}: {e}\r\n", self.set.name);
             // no agent runs, so Go's deferred focusOff fired here too
             if self.set.cfg.wake_on_focus {
@@ -379,12 +379,13 @@ impl Loop {
         let _ = state::save(&self.p);
     }
 
-    fn start(&mut self, args: &[String]) -> io::Result<()> {
+    fn start(&mut self, args: &[String], env: &[(&str, &str)]) -> io::Result<()> {
         self.generation += 1;
         let p = proxy::start(
             &self.set.bin,
             &self.set.name,
             args,
+            env,
             Path::new(&self.p.cwd),
             self.generation,
             &self.sinks,
@@ -641,11 +642,15 @@ impl Loop {
     }
 
     /// Runs once the agent exited after a freeze's SIGTERM.
-    fn finish_freeze(&mut self, info: Info, mb: i64) {
+    fn finish_freeze(&mut self, mut info: Info, mb: i64) {
         if let Some(mut c) = self.cur.take() {
             c.end(&self.sinks.screen);
         }
         self.pending = None;
+        // the agent may have deleted the session as it exited; resuming it would fail
+        let home = (!self.p.home.is_empty()).then(|| Path::new(&self.p.home));
+        let gone = !info.empty && self.agent.session_gone(home, &self.p.cwd, &info.sid);
+        info.empty |= gone;
         let mut title = screen::printable(&info.title);
         if title.is_empty() {
             title = Path::new(&self.p.cwd)
@@ -662,7 +667,8 @@ impl Loop {
         self.p.why_awake.clear();
         self.p.child = 0;
         self.save();
-        let s = screen::frozen_screen(&title, self.agent.name(), mb, now);
+        let chat = if gone { Chat::Deleted } else { Chat::Saved };
+        let s = screen::frozen_screen(&title, self.agent.name(), mb, now, chat);
         self.sinks.screen.print(&s);
         if self.set.cfg.wake_on_focus {
             self.sinks.screen.focus_on();
@@ -681,7 +687,7 @@ impl Loop {
         // before the start: a fast agent's first output must not predate the thaw time,
         // or the queued keys would wait the whole READY_MAX
         let now = SystemTime::now();
-        if let Err(e) = self.start(&args) {
+        if let Err(e) = self.start(&args, self.agent.thaw_env()) {
             self.sinks.screen.print(&format!(
                 "\r\n   Could not start {}: {e}\r\n   Press any key to try again.   (q: stay closed)\r\n\r\n   ",
                 self.set.name

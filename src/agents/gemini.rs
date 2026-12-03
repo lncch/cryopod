@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
@@ -75,6 +75,19 @@ fn first_value<T: DeserializeOwned>(r: impl std::io::Read) -> Option<T> {
         .ok()
 }
 
+/// Whether Gemini's project folder `proj` holds the chats of `cwd`.
+fn same_root(proj: &Path, cwd: &str) -> bool {
+    fs::read_to_string(proj.join(".project_root")).is_ok_and(|t| t.trim() == cwd)
+}
+
+/// Go's glob `session-*.json*` in the project's `chats` folder.
+fn chat_files(proj: &Path) -> Vec<PathBuf> {
+    list(&proj.join("chats"), |n| {
+        n.strip_prefix("session-")
+            .is_some_and(|r| r.contains(".json"))
+    })
+}
+
 #[derive(Clone)]
 struct Session {
     sid: String,
@@ -125,17 +138,10 @@ impl Agent for Gemini {
         };
         let mut all = Vec::new();
         for proj in list(&home.join("tmp"), |_| true) {
-            let same =
-                fs::read_to_string(proj.join(".project_root")).is_ok_and(|t| t.trim() == pod.cwd);
-            if !same {
+            if !same_root(&proj, &pod.cwd) {
                 continue;
             }
-            // Go's glob `session-*.json*`.
-            let chats = list(&proj.join("chats"), |n| {
-                n.strip_prefix("session-")
-                    .is_some_and(|r| r.contains(".json"))
-            });
-            for path in chats {
+            for path in chat_files(&proj) {
                 let Some(head) = read_head(&path).filter(|h| {
                     !h.session_id.is_empty() && (h.kind.is_empty() || h.kind == "main")
                 }) else {
@@ -176,7 +182,36 @@ impl Agent for Gemini {
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String> {
         let mut out = vec![name.to_owned()];
         out.extend(self.0.clean(args, &HashSet::new(), Positionals::Drop));
-        out.extend(["--resume".to_owned(), info.sid.clone()]);
+        if !info.empty {
+            out.extend(["--resume".to_owned(), info.sid.clone()]);
+        }
         out
+    }
+
+    /// Gemini deletes a chat it judges not resumable as it exits (seen live: a cancelled
+    /// prompt with no reply). Gone only when this folder's project is there, its chats folder
+    /// reads, every chat file in it reads, and none is `sid`.
+    fn session_gone(&self, home: Option<&Path>, cwd: &str, sid: &str) -> bool {
+        let Some(home) = home.map(Path::to_path_buf).or_else(|| self.home()) else {
+            return false;
+        };
+        let mut project = false;
+        for proj in list(&home.join("tmp"), |_| true) {
+            if !same_root(&proj, cwd) {
+                continue;
+            }
+            match fs::read_dir(proj.join("chats")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return false,
+                _ => {}
+            }
+            project = true;
+            for path in chat_files(&proj) {
+                match read_head(&path) {
+                    Some(h) if h.session_id != sid => {}
+                    _ => return false, // this chat, or one cryopod cannot read
+                }
+            }
+        }
+        project
     }
 }

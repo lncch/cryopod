@@ -88,12 +88,13 @@ pub(super) struct Sinks {
     pub(super) events: Sender<Event>,
 }
 
-/// Runs `bin` (seen as `name`) with `args` in `dir` on a new PTY sized like stdin. Its output
-/// goes to the screen under `generation`; its exit is posted as an event.
+/// Runs `bin` (seen as `name`) with `args` and the extra `env` in `dir` on a new PTY sized like
+/// stdin. Its output goes to the screen under `generation`; its exit is posted as an event.
 pub(super) fn start(
     bin: &Path,
     name: &str,
     args: &[String],
+    env: &[(&str, &str)],
     dir: &Path,
     generation: u64,
     sinks: &Sinks,
@@ -106,7 +107,11 @@ pub(super) fn start(
     let ws = sys::winsize(io::stdin()).unwrap_or_default();
     let (master, slave) = sys::openpty(&ws)?;
     let mut child = sys::spawn_on_pty(
-        Command::new(bin).arg0(name).args(args).current_dir(dir),
+        Command::new(bin)
+            .arg0(name)
+            .args(args)
+            .envs(env.iter().copied())
+            .current_dir(dir),
         &slave,
     )?;
     drop(slave);

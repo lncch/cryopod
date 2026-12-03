@@ -231,6 +231,18 @@ pub(crate) trait Agent: Send + Sync {
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError>;
 
     fn resume_argv(&self, name: &str, args: &[String], info: &Info) -> Vec<String>;
+
+    /// Env vars set on a thaw only: the agent's own switches for a start screen (an update
+    /// prompt) that would eat the key that thaws it. A first start keeps the user's env.
+    fn thaw_env(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// Asked once the agent exited on a freeze: true when the agent deleted session `sid` as
+    /// it exited, so a resume would fail. False when cryopod cannot tell.
+    fn session_gone(&self, _home: Option<&Path>, _cwd: &str, _sid: &str) -> bool {
+        false
+    }
 }
 
 pub(crate) fn names() -> [&'static str; 16] {

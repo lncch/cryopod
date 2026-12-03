@@ -183,4 +183,13 @@ impl Agent for OpenCode {
         out.extend(["-s".to_owned(), info.sid.clone()]);
         out
     }
+
+    /// opencode's update dialog would eat the thaw key. Kilo's switch is not known.
+    fn thaw_env(&self) -> &'static [(&'static str, &'static str)] {
+        if self.name() == "opencode" {
+            &[("OPENCODE_DISABLE_AUTOUPDATE", "1")]
+        } else {
+            &[]
+        }
+    }
 }

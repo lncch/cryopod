@@ -63,6 +63,13 @@ func main() {
 		fmt.Print(claudeHelp)
 		return
 	}
+	// As opencode: `session list` prints $FAKE_SESSIONS (a JSON file) and exits.
+	if len(args) >= 2 && args[0] == "session" && args[1] == "list" {
+		if b, err := os.ReadFile(os.Getenv("FAKE_SESSIONS")); err == nil {
+			os.Stdout.Write(b)
+		}
+		return
+	}
 	home := os.Getenv("CLAUDE_CONFIG_DIR")
 	sid := uuid()
 	if i := slices.Index(args, "--resume"); i >= 0 && i+1 < len(args) {
@@ -96,7 +103,7 @@ func main() {
 	}
 	var envKeys []string // names only: the e2e suite checks that no CRYOPOD_POD or inherited FAKE_* leaks in
 	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "CRYOPOD_") || strings.HasPrefix(k, "FAKE_") {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "CRYOPOD_") || strings.HasPrefix(k, "FAKE_") || strings.HasPrefix(k, "OPENCODE_") {
 			envKeys = append(envKeys, k)
 		}
 	}
@@ -122,6 +129,9 @@ func main() {
 			}
 			if d, err := time.ParseDuration(os.Getenv("FAKE_TERM_DELAY")); err == nil {
 				time.Sleep(d) // a slow shutdown: the agent outlives the pod's SIGTERM wait
+			}
+			if f := os.Getenv("FAKE_RM_ON_TERM"); f != "" {
+				os.Remove(f) // as gemini: a chat it judges not resumable is deleted on exit
 			}
 			bgMu.Lock()
 			if bg != nil {

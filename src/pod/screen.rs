@@ -112,16 +112,40 @@ pub(super) fn local(t: SystemTime) -> OffsetDateTime {
     utc.to_offset(off)
 }
 
+/// What became of the session when the agent exited on a freeze.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Chat {
+    Saved,
+    /// The agent deleted it as it exited, so a key starts a new one.
+    Deleted,
+}
+
 /// Drawn in raw mode, so lines end in `\r\n`. Wake-on-focus sends [`FOCUS_ON`] after it.
-pub(super) fn frozen_screen(title: &str, agent: &str, mb: i64, at: OffsetDateTime) -> String {
+pub(super) fn frozen_screen(
+    title: &str,
+    agent: &str,
+    mb: i64,
+    at: OffsetDateTime,
+    chat: Chat,
+) -> String {
     let day = at.weekday().to_string();
     let day = day.get(..3).unwrap_or(&day);
+    let (saved, key) = match chat {
+        Chat::Deleted => (
+            format!("{agent} deleted this chat as it closed, so there is nothing to resume."),
+            "Press any key to start a new chat.",
+        ),
+        Chat::Saved => (
+            "Nothing is lost. The whole conversation is saved.".to_owned(),
+            "Press any key to thaw it.",
+        ),
+    };
     format!(
         "{RESET}\x1b]0;❄ {title}\x07{CLEAR}\
          \r\n   ❄  {title}   ({agent})\r\n\r\n\
          \x20  Frozen at {day} {:02}:{:02} to free memory (about {mb} MB).\r\n\
-         \x20  Nothing is lost. The whole conversation is saved.\r\n\r\n\
-         \x20  Press any key to thaw it.   (q: stay closed)\r\n\r\n   ",
+         \x20  {saved}\r\n\r\n\
+         \x20  {key}   (q: stay closed)\r\n\r\n   ",
         at.hour(),
         at.minute()
     )
@@ -223,16 +247,31 @@ mod tests {
     #[test]
     fn frozen_screen_matches_golden() {
         let at = at(Month::November, 30, 19, 2, 3);
-        let got = frozen_screen("fake chat", "claude", 412, at);
+        let got = frozen_screen("fake chat", "claude", 412, at, Chat::Saved);
         assert!(got.contains("Frozen at Mon 19:02 "), "{got:?}");
         assert_eq!(mask(&got, "Mon 19:02", 412), GOLDEN);
+    }
+
+    #[test]
+    fn frozen_screen_says_when_the_agent_deleted_the_chat() {
+        let at = at(Month::December, 4, 0, 10, 0);
+        let got = frozen_screen("proj", "gemini", 206, at, Chat::Deleted);
+        assert!(
+            got.contains("gemini deleted this chat as it closed"),
+            "{got:?}"
+        );
+        assert!(
+            got.contains("Press any key to start a new chat."),
+            "{got:?}"
+        );
+        assert!(!got.contains("Nothing is lost"), "{got:?}");
     }
 
     #[test]
     fn frozen_screen_with_arabic_title_matches_golden() {
         // Review Focus 3: the title is written as is (UTF-8), in the tab title and the heading.
         let at = at(Month::December, 1, 8, 5, 0);
-        let got = frozen_screen("حنش dev", "claude", 7, at);
+        let got = frozen_screen("حنش dev", "claude", 7, at, Chat::Saved);
         assert_eq!(
             mask(&got, "Tue 08:05", 7),
             GOLDEN.replace("fake chat", "حنش dev")
