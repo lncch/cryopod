@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
 
+use super::pause::describe;
 use super::{base_name, first_chars, out};
 use crate::pod::safety::ago;
 use crate::state::{self, Pod};
@@ -29,7 +30,12 @@ pub(super) fn list(args: &[String]) -> i32 {
         }
         return 0;
     }
-    out(&render(&pods, SystemTime::now()));
+    let now = SystemTime::now();
+    out(&render(&pods, now));
+    let ps = state::pause_state();
+    if ps.is_paused() {
+        out(&format!("Auto-freeze is {}.\n", describe(ps, now)));
+    }
     0
 }
 
@@ -59,6 +65,12 @@ fn render(pods: &[Pod], now: SystemTime) -> String {
         };
         if p.state == "frozen" {
             (st, mb, idle) = ("frozen", 0, ago(since(p.frozen_at, now)));
+        } else if p.pinned {
+            note = if p.why_awake.is_empty() {
+                "   (pinned by user)".into()
+            } else {
+                format!("   ({})", p.why_awake)
+            };
         } else if p.why_awake.is_empty() && p.idle_since.is_some() {
             st = "can freeze";
             total += mb;

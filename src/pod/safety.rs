@@ -12,6 +12,14 @@ pub(crate) enum Force {
     No,
 }
 
+/// Whether the user pinned this pod via `cryopod pin`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum UserPin {
+    Yes,
+    #[default]
+    No,
+}
+
 #[derive(Debug)]
 pub(crate) struct Input {
     pub(crate) info: Option<Info>,
@@ -28,6 +36,7 @@ pub(crate) struct Input {
     pub(crate) caller_is_descendant: bool,
     /// A /loop or /schedule line was sent in this pod.
     pub(crate) loop_pinned: bool,
+    pub(crate) user_pinned: UserPin,
     pub(crate) force: Force,
     pub(crate) now: SystemTime,
 }
@@ -47,6 +56,7 @@ impl Default for Input {
             agent_children: 0,
             caller_is_descendant: false,
             loop_pinned: false,
+            user_pinned: UserPin::No,
             force: Force::No,
             now: UNIX_EPOCH,
         }
@@ -106,6 +116,9 @@ pub(crate) fn check(input: &Input) -> Option<String> {
     }
     if input.force == Force::Yes {
         return None;
+    }
+    if input.user_pinned == UserPin::Yes {
+        return Some("pinned by user".into());
     }
     if info.busy_known && info.busy {
         return Some("the agent is busy".into());

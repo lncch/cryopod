@@ -50,12 +50,20 @@ check passes. Press any key in the frozen tab to thaw.
 
 ```sh
 cryopod list                      # every pod: agent, state, memory, idle time
+cryopod status [--json]           # summary: auto-freeze state, pod counts, memory saved
 cryopod freeze 4821               # freeze one pod (the id comes from `list`)
 cryopod freeze 4821 --min-idle 5m # same, for a pod used in the last 20 minutes
 cryopod freeze --idle 3h          # freeze every pod idle for 3 hours or more
 cryopod freeze --idle 3h --dry-run
 cryopod thaw 4821                 # or press any key in the frozen tab
 cryopod thaw --all
+cryopod pause [--for 2h]          # pause auto-freeze without uninstalling (alias: off)
+cryopod resume                    # resume auto-freeze (alias: on)
+cryopod pin 4821                  # keep one pod awake (never auto-freeze)
+cryopod unpin 4821                # allow a pinned pod to auto-freeze again
+cryopod close 4821                # close a frozen pod cleanly (pass --force if awake)
+cryopod prune --idle 24h          # close frozen pods older than 24h (--dry-run to preview)
+cryopod config                    # show settings (or `config get/set <key> [value]`)
 cryopod adopt --dry-run           # see which running agents can move under cryopod
 cryopod adopt                     # move them (herdr and tmux panes)
 ```

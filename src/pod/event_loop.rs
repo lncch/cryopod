@@ -14,7 +14,7 @@ use nix::sys::signal::Signal;
 use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 
 use super::proxy::{self, Proc, Sinks};
-use super::safety::{self, Force};
+use super::safety::{self, Force, UserPin};
 use super::screen::{self, CLEAR, FOCUS_IN, FOCUS_OUT};
 use super::unsent::Unsent;
 use crate::agents::{self, Agent, FindError, Info, PodView};
@@ -340,7 +340,11 @@ impl Loop {
                     sys::release_free_memory(); // the process table's pages
                 }
                 Event::Control(req, reply) => {
-                    if matches!(req.op.as_str(), "check" | "freeze") && self.cur.is_some() {
+                    if req.op == "close" {
+                        if let Some(code) = self.handle_close(&req, &reply) {
+                            return code;
+                        }
+                    } else if matches!(req.op.as_str(), "check" | "freeze") && self.cur.is_some() {
                         self.gather_in_background(Some((req, reply)));
                     } else {
                         let _ = reply.send(self.control(&req));
@@ -554,6 +558,11 @@ impl Loop {
             agent_children: t.agent_children(child, &agents::names()).len(),
             caller_is_descendant: anc.contains(&child) || anc.contains(&self.p.id),
             loop_pinned: self.schedule_pending,
+            user_pinned: if self.p.pinned {
+                UserPin::Yes
+            } else {
+                UserPin::No
+            },
             force,
             now: SystemTime::now(),
         };
@@ -708,7 +717,7 @@ impl Loop {
             return; // a newer gather was acted on already
         }
         self.applied = f.seq;
-        if self.set.cfg.idle_minutes > 0.0 {
+        if self.set.cfg.idle_minutes > 0.0 && !state::is_paused() {
             let idle = secs(self.set.cfg.idle_minutes * 60.0);
             self.freeze_with(f, idle, Force::No, 0);
             return;
@@ -772,6 +781,20 @@ impl Loop {
                     return fail(format!("could not start the agent: {e}"), &self.p);
                 }
             }
+            "pin" => {
+                self.p.pinned = true;
+                if self.cur.is_some() && self.p.why_awake.is_empty() {
+                    self.p.why_awake = "pinned by user".into();
+                }
+                self.save();
+            }
+            "unpin" => {
+                self.p.pinned = false;
+                if self.p.why_awake == "pinned by user" {
+                    self.p.why_awake.clear();
+                }
+                self.save();
+            }
             op => return fail(format!("unknown request {op}"), &self.p),
         }
         Reply {
@@ -779,6 +802,33 @@ impl Loop {
             error: String::new(),
             pod: self.p.clone(),
         }
+    }
+
+    /// Handles a `close` control request. Returns `Some(exit_code)` when the pod should exit.
+    fn handle_close(&mut self, r: &Request, reply: &Sender<Reply>) -> Option<i32> {
+        if self.cur.is_some() && !r.force {
+            let _ = reply.send(Reply {
+                ok: false,
+                error: "pod is awake; freeze it first or pass --force".into(),
+                pod: self.p.clone(),
+            });
+            return None;
+        }
+        let _ = reply.send(Reply {
+            ok: true,
+            error: String::new(),
+            pod: self.p.clone(),
+        });
+        if self.cur.is_some() {
+            return Some(self.hangup(SIGTERM));
+        }
+        if !self.p.resume.is_empty() {
+            self.sinks.screen.print(&format!(
+                "\r\n   Closed by `cryopod close`. To open it later:\r\n     {}\r\n\r\n",
+                screen::shell_quote(&self.p.resume)
+            ));
+        }
+        Some(0)
     }
 }
 

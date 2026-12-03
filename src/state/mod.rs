@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nix::errno::Errno;
 use nix::sys::signal::kill;
@@ -54,6 +54,31 @@ pub(crate) struct Pod {
     /// When the pod was last used, refreshed on each tick, for list.
     #[serde(with = "gotime")]
     pub(crate) idle_since: Option<OffsetDateTime>,
+    /// True when the user pinned this pod so it will not auto-freeze.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) pinned: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes a reference"
+)]
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Global auto-freeze pause state stored in `<state_dir>/paused`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PauseState {
+    Active,
+    PausedIndefinitely,
+    PausedUntil(SystemTime),
+}
+
+impl PauseState {
+    pub(crate) fn is_paused(self) -> bool {
+        !matches!(self, PauseState::Active)
+    }
 }
 
 fn null_as_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
@@ -209,6 +234,52 @@ impl Store {
         }
         Ok(out)
     }
+
+    pub(crate) fn pause_file(&self) -> PathBuf {
+        self.state.join("paused")
+    }
+
+    pub(crate) fn pause(&self, until: Option<SystemTime>) -> io::Result<()> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.state)?;
+        let body = match until {
+            Some(t) => {
+                let secs = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                format!("{secs}\n")
+            }
+            None => String::new(),
+        };
+        fs::write(self.pause_file(), body)
+    }
+
+    pub(crate) fn resume(&self) -> io::Result<()> {
+        match fs::remove_file(self.pause_file()) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(crate) fn pause_state(&self, now: SystemTime) -> PauseState {
+        let Ok(raw) = fs::read_to_string(self.pause_file()) else {
+            return PauseState::Active;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return PauseState::PausedIndefinitely;
+        }
+        let Ok(secs) = trimmed.parse::<u64>() else {
+            return PauseState::PausedIndefinitely;
+        };
+        let until = UNIX_EPOCH + Duration::from_secs(secs);
+        if now >= until {
+            let _ = fs::remove_file(self.pause_file());
+            return PauseState::Active;
+        }
+        PauseState::PausedUntil(until)
+    }
 }
 
 /// `<id>.<n>.tmp`, created exclusively with mode 0600; the name never matches `*.json`.
@@ -268,4 +339,20 @@ pub(crate) fn serve(
 
 pub(crate) fn call(id: i32, req: &Request, timeout: Duration) -> io::Result<Reply> {
     Store::from_env().call(id, req, timeout)
+}
+
+pub(crate) fn pause(until: Option<SystemTime>) -> io::Result<()> {
+    Store::from_env().pause(until)
+}
+
+pub(crate) fn resume() -> io::Result<()> {
+    Store::from_env().resume()
+}
+
+pub(crate) fn pause_state() -> PauseState {
+    Store::from_env().pause_state(SystemTime::now())
+}
+
+pub(crate) fn is_paused() -> bool {
+    pause_state().is_paused()
 }

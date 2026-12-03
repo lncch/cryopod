@@ -18,7 +18,7 @@ use super::{Pod, Store};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Request {
-    /// freeze | check | thaw | status
+    /// freeze | check | thaw | status | pin | unpin | close
     pub(crate) op: String,
     pub(crate) force: bool,
     pub(crate) caller: i32,

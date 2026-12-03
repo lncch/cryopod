@@ -2,10 +2,15 @@
 //! `adopt`, `alias`, `setup`, `uninstall` and `version`.
 
 mod adopt;
+mod close;
+mod config;
 mod freeze;
 mod list;
+mod pause;
+mod pin;
 mod run;
 mod setup;
+mod status;
 
 use std::env;
 use std::ffi::OsStr;
@@ -28,8 +33,16 @@ const AGENT_ENV: &str = "CRYOPOD_AGENT";
 const USAGE: &str = "usage:
   cryopod run <agent> [args]        start an agent in a pod
   cryopod list [--json]             pods: id, agent, state, memory, idle, title, why awake
+  cryopod status [--json]           summary: auto-freeze state, pod counts, memory saved
   cryopod freeze <id>... | --idle 3h [--dry-run] [--force] [--min-idle 20m]
   cryopod thaw <id>... | --all
+  cryopod pause [--for 2h]          pause auto-freeze (alias: off)
+  cryopod resume                    resume auto-freeze (alias: on)
+  cryopod pin <id>...               keep pod(s) from auto-freezing
+  cryopod unpin <id>...             allow pinned pod(s) to auto-freeze again
+  cryopod close <id>... [--force]   close frozen pod(s) cleanly
+  cryopod prune [--idle 24h] [--dry-run]
+  cryopod config [path | get <k> | set <k> <v>]
   cryopod adopt [--dry-run] [--include-unverified]
   cryopod alias [--fish]            print aliases for agents found on PATH
   cryopod setup [--yes]             add the alias block to your shell file
@@ -49,8 +62,16 @@ pub(crate) fn main(args: &[String]) -> i32 {
     match cmd.as_str() {
         "run" => run::run(rest),
         "list" | "ls" => list::list(rest),
+        "status" => status::status(rest),
         "freeze" => freeze::freeze(rest),
         "thaw" => freeze::thaw(rest),
+        "pause" | "off" => pause::pause(rest),
+        "resume" | "on" => pause::resume(rest),
+        "pin" => pin::pin(rest),
+        "unpin" => pin::unpin(rest),
+        "close" => close::close(rest),
+        "prune" => close::prune(rest),
+        "config" => config::config_cmd(rest),
         "adopt" => adopt::adopt(rest),
         "alias" => setup::alias(rest),
         "setup" => setup::setup(rest),
