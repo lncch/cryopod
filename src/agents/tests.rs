@@ -937,7 +937,11 @@ fn opencode_output_times_out_and_kills() {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", "sleep 30"]);
     let t = std::time::Instant::now();
-    assert!(opencode::output(cmd, Duration::from_millis(200)).is_none());
+    let slow = opencode::output(cmd, Duration::from_millis(200));
+    assert_eq!(
+        slow.map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::TimedOut)
+    );
     assert!(t.elapsed() < Duration::from_secs(10));
     let mut ok = Command::new("sh");
     ok.args(["-c", "echo hi"]);
@@ -947,7 +951,25 @@ fn opencode_output_times_out_and_kills() {
     );
     let mut failing = Command::new("sh");
     failing.args(["-c", "echo hi; exit 3"]);
-    assert!(opencode::output(failing, Duration::from_secs(10)).is_none());
+    let failed = opencode::output(failing, Duration::from_secs(10));
+    assert!(failed.is_err_and(|e| e.kind() != std::io::ErrorKind::TimedOut));
+}
+
+/// Live test 2026-12-04: on a loaded Mac `opencode session list` took 31 to 40 s, past the
+/// 30 s deadline, and the freeze said "session id: not found". It now says what happened.
+#[test]
+fn opencode_slow_session_list_says_it_timed_out() {
+    let _env = env_lock();
+    let dir = TempDir::new();
+    let bin = dir.path().join("opencode");
+    write_exe(&bin, "#!/bin/sh\nexec sleep 30\n");
+    let mut a = OpenCode::new(&bin, Path::new(""));
+    a.0.set_help(YARGS_HELP, "opencode");
+    a.1 = Duration::from_millis(200);
+    match a.find(&oc_pod(&dir)) {
+        Err(FindError::Store(why)) => assert!(why.contains("did not answer within"), "{why}"),
+        other => panic!("want a timeout error, got {other:?}"),
+    }
 }
 
 use std::process::Command;
@@ -1509,6 +1531,11 @@ fn opencode_that_closes_stdout_but_never_exits_is_killed_at_the_deadline() {
     a.0.set_help(YARGS_HELP, "opencode");
     a.1 = Duration::from_millis(300);
     let t = std::time::Instant::now();
-    assert!(find(&a, &oc_pod(&dir)).is_none());
+    // the deadline refuses, and says why (it used to report no session at all)
+    let got = a.find(&oc_pod(&dir));
+    assert!(
+        matches!(&got, Err(FindError::Store(why)) if why.contains("did not answer within")),
+        "{got:?}"
+    );
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::env;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -65,17 +65,20 @@ struct Session {
     updated: f64,
 }
 
-/// Runs `cmd` and returns its stdout; `None` if it did not start, failed or did not finish
-/// within `timeout` (then it is killed and reaped). The deadline covers the whole run, so a
-/// child that closes stdout but never exits cannot hold the caller.
-pub(super) fn output(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
+/// Runs `cmd` and returns its stdout; an error if it did not start or failed, and one of kind
+/// `TimedOut` if it did not finish within `timeout` (then it is killed and reaped). The
+/// deadline covers the whole run, so a child that closes stdout but never exits cannot hold
+/// the caller.
+pub(super) fn output(mut cmd: Command, timeout: Duration) -> io::Result<Vec<u8>> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .spawn()?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("no stdout"))?;
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut buf = Vec::new();
@@ -86,14 +89,22 @@ pub(super) fn output(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let buf = rx.recv_timeout(Duration::from_secs(1)).ok()?;
-                return status.success().then_some(buf);
+                let buf = rx
+                    .recv_timeout(Duration::from_secs(1))
+                    .map_err(|_| io::Error::other("stdout still open after exit"))?;
+                return if status.success() {
+                    Ok(buf)
+                } else {
+                    Err(io::Error::other(format!("exited with {status}")))
+                };
             }
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            _ => {
+            waited => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(waited
+                    .err()
+                    .unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
             }
         }
     }
@@ -132,9 +143,18 @@ impl Agent for OpenCode {
         let mut cmd = Command::new(bin);
         cmd.args(["session", "list", "--format", "json", "-n", "50"])
             .current_dir(&pod.cwd);
-        // opencode not runnable, or unreadable output: no session to report.
-        let Some(out) = output(cmd, self.1) else {
-            return Ok(None);
+        // opencode not runnable, or unreadable output: no session to report. A slow list
+        // (a busy machine) says so, so the user knows to try again.
+        let out = match output(cmd, self.1) {
+            Ok(out) => out,
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                return Err(FindError::Store(format!(
+                    "`{} session list` did not answer within {} s; try again",
+                    self.name(),
+                    self.1.as_secs_f64()
+                )));
+            }
+            Err(_) => return Ok(None),
         };
         let rows: Vec<Session> = if out.trim_ascii().is_empty() {
             Vec::new()
