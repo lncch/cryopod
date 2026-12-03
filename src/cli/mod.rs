@@ -4,6 +4,7 @@
 mod adopt;
 mod close;
 mod config;
+mod forget;
 mod freeze;
 mod list;
 mod pause;
@@ -42,6 +43,7 @@ const USAGE: &str = "usage:
   cryopod unpin <id>...             allow pinned pod(s) to auto-freeze again
   cryopod close <id>... [--force]   close frozen pod(s) cleanly
   cryopod prune [--idle 24h] [--dry-run]
+  cryopod forget <id>...            remove a dead pod's leftover file
   cryopod config [path | get <k> | set <k> <v>]
   cryopod adopt [--dry-run] [--include-unverified]
   cryopod alias [--fish]            print aliases for agents found on PATH
@@ -71,6 +73,7 @@ pub(crate) fn main(args: &[String]) -> i32 {
         "unpin" => pin::unpin(rest),
         "close" => close::close(rest),
         "prune" => close::prune(rest),
+        "forget" => forget::forget(rest),
         "config" => config::config_cmd(rest),
         "adopt" => adopt::adopt(rest),
         "alias" => setup::alias(rest),

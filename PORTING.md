@@ -1033,3 +1033,13 @@ only argument parsing. Fixed on top:
 
 Not changed: `close --force` on an awake pod stops the agent without the freeze checks and
 prints no resume command (the flag is explicit); a pinned pod also refuses a plain `freeze`.
+
+## v0.6.1: `cryopod forget`
+
+A pod killed without cleanup leaves its file; when its pid is reused, `list` keeps it and
+freezes in its folder refuse (the process table cannot tell a pod from another program). The
+README told users to `rm` the file. `cryopod forget <id>` asks the pod's socket for `status`
+first and removes the file and socket only when the connection fails with "not found" or
+"refused", meaning nothing listens. An answer refuses (use `close`); a timeout or an early
+hang-up keeps the file, since something is there. Test: `forget_removes_a_stale_pod_file_only`
+(a pod file under a live `sleep` pid is removed and leaves `list`; a live pod's file stays).

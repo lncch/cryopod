@@ -1378,3 +1378,52 @@ fn terminal_replies_reach_a_thawing_agent_at_once() {
         "the reply reached the agent after {took:?}"
     );
 }
+
+/// A pod killed without cleanup leaves its file; once another program has its pid, `list` keeps
+/// showing it. `forget` removes such a file, and never a live pod's.
+#[test]
+fn forget_removes_a_stale_pod_file_only() {
+    let s = Scratch::new();
+    // a live process that is not a pod, with a pod file left under its pid
+    let mut other = Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("spawn sleep");
+    let pid = other.id().to_string();
+    let pods = s.dir.join("state/pods");
+    fs::create_dir_all(&pods).unwrap();
+    let file = pods.join(format!("{pid}.json"));
+    let sock = pods.join(format!("{pid}.sock"));
+    fs::write(
+        &file,
+        format!(
+            r#"{{"id":{pid},"agent":"claude","state":"frozen","socket":"{}"}}"#,
+            sock.display()
+        ),
+    )
+    .unwrap();
+    assert!(
+        cli(&s, &["list"]).contains(&pid),
+        "the stale pod must show first"
+    );
+    // a live pod refuses
+    let pty = Pty::new();
+    let mut child = pty.spawn(s.cmd(&["run", "claude"]));
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["forget", &id]);
+    let live_kept = s.dir.join(format!("state/pods/{id}.json")).exists();
+    let stale = cli(&s, &["forget", &pid]);
+    let listed = cli(&s, &["list"]);
+    let missing = s.cmd(&["forget", "999999999"]).output().unwrap();
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    let _ = wait_exit(&mut child);
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(out.contains("still answers"), "forget live: {out}");
+    assert!(live_kept, "a live pod's file was removed");
+    assert!(stale.contains("forgotten"), "forget stale: {stale}");
+    assert!(!file.exists(), "the stale file is still there");
+    assert!(!listed.contains(&pid), "list still shows it: {listed}");
+    assert_eq!(missing.status.code(), Some(1));
+}

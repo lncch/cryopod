@@ -70,6 +70,7 @@ cryopod pin 4821                  # keep one pod awake (never auto-freeze)
 cryopod unpin 4821                # allow a pinned pod to auto-freeze again
 cryopod close 4821                # close a frozen pod cleanly (pass --force if awake)
 cryopod prune --idle 24h          # close frozen pods older than 24h (--dry-run to preview)
+cryopod forget 4821                # remove the file a killed pod left behind
 cryopod config                    # show settings (or `config get/set <key> [value]`)
 cryopod adopt --dry-run           # see which running agents can move under cryopod
 cryopod adopt                     # move them (herdr and tmux panes)
@@ -221,9 +222,8 @@ Details: [docs/live-tests.md](docs/live-tests.md).
 - A pod killed without cleanup (`kill -9`, a crash, a power cut) leaves its file, and if its
   pid is later reused by another program, `cryopod list` still shows it and it keeps counting
   as a pod in its folder, so freezes there refuse. cryopod cannot prove from the process list
-  that the pid is not a pod. Remove the file to clear it:
-  `rm ~/.local/state/cryopod/pods/<pid>.json` (or under `$XDG_STATE_HOME/cryopod` or
-  `$CRYOPOD_STATE` when set).
+  that the pid is not a pod. Clear it with `cryopod forget <id>`: it removes the file only when
+  nothing answers on that pod's socket, and refuses a live pod.
 - cursor-agent: `/resume` inside the agent lists chats of every folder. If you pick a chat
   from another folder, cryopod still sees the chat this folder started with, and a thaw
   reopens that one. Resume another folder's chat from that folder instead.
