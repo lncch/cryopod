@@ -58,13 +58,18 @@ pub(super) fn ensure_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// A running control socket. Dropping it (or [`Server::stop`]) closes the socket and removes
-/// the file; a request already being handled finishes on its own.
+/// A running control socket. Dropping it (or [`Server::stop`]) closes the socket, removes the
+/// file and waits up to [`STOP_WAIT`] for a request already being handled: the pod may exit
+/// right after (`cryopod close`), and its answer must go out first.
 #[derive(Debug)]
 pub(crate) struct Server {
     path: std::path::PathBuf,
     stopped: Arc<AtomicBool>,
+    done: mpsc::Receiver<()>,
 }
+
+/// How long stopping waits for an answer still being written.
+const STOP_WAIT: Duration = Duration::from_secs(2);
 
 impl Server {
     pub(crate) fn stop(self) {
@@ -78,6 +83,7 @@ impl Drop for Server {
         // wake the blocked accept so the loop sees the flag and ends
         let _ = UnixStream::connect(&self.path);
         let _ = fs::remove_file(&self.path);
+        let _ = self.done.recv_timeout(STOP_WAIT);
     }
 }
 
@@ -94,8 +100,16 @@ impl Store {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let stopped = Arc::new(AtomicBool::new(false));
         let (flag, deadline) = (Arc::clone(&stopped), self.read_deadline);
-        thread::spawn(move || run_loop(|| ln.accept().map(|(c, _)| c), &flag, deadline, &handler));
-        Ok(Server { path, stopped })
+        let (done_tx, done) = mpsc::channel();
+        thread::spawn(move || {
+            run_loop(|| ln.accept().map(|(c, _)| c), &flag, deadline, &handler);
+            let _ = done_tx.send(());
+        });
+        Ok(Server {
+            path,
+            stopped,
+            done,
+        })
     }
 
     pub(crate) fn call(&self, id: i32, req: &Request, timeout: Duration) -> io::Result<Reply> {

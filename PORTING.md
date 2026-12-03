@@ -1008,3 +1008,28 @@ Left open, written in the README: cursor-agent's in-agent `/resume` into another
 (a guard across all folders would block every pod while any older chat elsewhere is in use),
 and a zsh or bash function named like an agent defined after the cryopod block (zsh expands
 the alias inside `goose() {`; setup cannot see lines added later).
+
+## v0.6.0 review (2026-12-03)
+
+v0.6.0 (`a930eef`, written with Gemini) added `status`, `pause`/`resume`, `pin`/`unpin`,
+`close`/`prune` and `config`. It was tagged and pushed with CI red (`cargo fmt --check`), so
+CI never ran clippy or the tests; no release was published from that tag. Its tests checked
+only argument parsing. Fixed on top:
+
+1. Formatting, and an `#[expect(clippy::trivially_copy_pass_by_ref)]` replaced by
+   `skip_serializing_if = "<&bool as std::ops::Not>::not"` (the project allows no new lint
+   suppressions).
+2. `cryopod config set` rewrote `config.toml` from what cryopod parses, dropping comments and
+   unknown lines, with a plain `fs::write`. It now copies the old file to `config.toml.bak`
+   first when the rewrite would drop anything, and writes through a temp file and rename.
+   Test: `set_in_keeps_a_backup_when_the_rewrite_drops_text`.
+3. `cryopod close` could report "no answer from the pod: unexpected end of file" for a pod it
+   did close: the pod answered and exited before the control thread wrote the answer (seen
+   about 1 run in 3 under parallel tests). `Server::stop` now waits up to 2 s for that thread.
+   Test: `stop_waits_for_the_answer_in_flight`.
+4. Behaviour tests the commands lacked: `pause_stops_auto_freeze_until_resume`,
+   `pin_keeps_a_pod_awake_until_unpin`, `close_ends_a_frozen_pod`. Each was checked by breaking
+   the code it guards (the pin check, the pause check): the test then fails.
+
+Not changed: `close --force` on an awake pod stops the agent without the freeze checks and
+prints no resume command (the flag is explicit); a pinned pod also refuses a plain `freeze`.

@@ -4,8 +4,9 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
@@ -690,4 +691,44 @@ fn free_functions_use_the_process_env() {
     remove(id);
     assert!(load(id).is_err());
     std::env::remove_var("CRYOPOD_STATE");
+}
+
+/// `cryopod close` makes the pod answer, then exit at once. `stop` must not return before the
+/// answer being written has gone out: the process ends right after it.
+#[test]
+fn stop_waits_for_the_answer_in_flight() {
+    let d = TempDir::new();
+    let s = store(&d);
+    let id = 4242;
+    let server = s
+        .serve(id, |r| {
+            thread::sleep(Duration::from_millis(300));
+            Reply {
+                ok: true,
+                error: r.op,
+                ..Reply::default()
+            }
+        })
+        .expect("serve");
+    let got = Arc::new(AtomicBool::new(false));
+    let (s2, got2) = (store(&d), Arc::clone(&got));
+    let client = thread::spawn(move || {
+        let req = Request {
+            op: "close".into(),
+            ..Request::default()
+        };
+        if s2
+            .call(id, &req, Duration::from_secs(5))
+            .is_ok_and(|r| r.ok)
+        {
+            got2.store(true, Ordering::SeqCst);
+        }
+    });
+    thread::sleep(Duration::from_millis(50));
+    server.stop();
+    // the client needs a moment to read what was written before stop returned
+    thread::sleep(Duration::from_millis(100));
+    let answered = got.load(Ordering::SeqCst);
+    let _ = client.join();
+    assert!(answered, "stop returned before the answer went out");
 }
