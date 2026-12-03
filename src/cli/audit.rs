@@ -32,9 +32,16 @@ struct Report<'a> {
     frozen_pods: usize,
 }
 
-/// Words in the command line of an agent-named helper with no chat: Claude's Chrome bridge,
-/// codex's background app server.
-const HELPERS: [&str; 2] = ["--chrome-native-host", " app-server"];
+/// An agent-named helper with no chat: Claude's Chrome bridge (`claude --chrome-native-host`)
+/// or codex's background server (`codex app-server ...`). Whole words, so a prompt that only
+/// mentions them still counts.
+fn is_helper(p: &procs::Proc) -> bool {
+    let mut words = p.args.split_whitespace().skip(1);
+    let first = words.next();
+    first == Some("app-server")
+        || first == Some("--chrome-native-host")
+        || words.any(|w| w == "--chrome-native-host")
+}
 
 const START: &str = "To start: run `cryopod setup`, then open new terminal tabs; agents started there freeze when idle.\n";
 
@@ -88,7 +95,7 @@ pub(super) fn audit(args: &[String]) -> i32 {
 
 /// One row per agent process with no agent above it (a pod is named like its agent, so the
 /// agent under a pod folds into the pod's row), biggest first. Frozen pods (`frozen`) and
-/// helpers named like an agent ([`HELPERS`]) hold no chat and get no row.
+/// helpers named like an agent ([`is_helper`]) hold no chat and get no row.
 fn scan(
     t: &Table,
     frozen: &HashSet<i32>,
@@ -97,10 +104,7 @@ fn scan(
 ) -> Vec<Row> {
     let agent = |pid| t.get(pid).and_then(agent_of);
     let is_agent = |pid| agent(pid).is_some();
-    let bridge = |pid| {
-        t.get(pid)
-            .is_some_and(|p| HELPERS.iter().any(|h| p.args.contains(h)))
-    };
+    let bridge = |pid| t.get(pid).is_some_and(is_helper);
     let mut rows: Vec<Row> = t
         .pids()
         .filter(|&pid| {
@@ -140,7 +144,12 @@ fn agent_of(p: &procs::Proc) -> Option<&'static str> {
     if !runtime {
         return None;
     }
-    let script = p.args.split_whitespace().nth(1)?;
+    // the first word after the runtime's own flags (`node --no-warnings <script>`)
+    let script = p
+        .args
+        .split_whitespace()
+        .skip(1)
+        .find(|w| !w.starts_with('-'))?;
     by_name(std::path::Path::new(script).file_name()?.to_str()?)
 }
 
@@ -255,6 +264,14 @@ mod tests {
                 args: "node /srv/app/server.js".into(),
                 ..p(900, 1, "node", 50)
             },
+            Proc {
+                args: "codex fix the app-server crash".into(), // a prompt, not the daemon
+                ..p(1000, 1, "codex", 120)
+            },
+            Proc {
+                args: "node --no-warnings /x/bin/qwen".into(), // runtime flags first
+                ..p(1100, 1, "node", 90)
+            },
         ]);
         let under_pod = |_: &Table, pid: i32| match pid {
             200 => Ok(true),
@@ -282,6 +299,8 @@ mod tests {
                 row(200, "claude", 463, true, ""),
                 row(800, "gemini", 250, false, ""),
                 row(300, "codex", 150, false, ""),
+                row(1000, "codex", 120, false, ""),
+                row(1100, "qwen", 90, false, ""),
             ],
             "rows sorted by memory, nested agents folded in, unknown pod state counted as outside"
         );

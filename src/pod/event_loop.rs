@@ -153,10 +153,13 @@ pub(super) struct Loop {
     waking: bool,
     queue: Vec<u8>,
     thaw_at: SystemTime,
-    /// The resume command of the last thaw: a failed resume freezes back to it.
-    thawed_with: Vec<String>,
+    /// The pod as it was frozen before the last thaw: a failed resume freezes back to it.
+    thawed_from: Option<Pod>,
     /// When the frozen screen was drawn; a q typed before it is a wake key.
     drawn_at: Option<Instant>,
+    /// What the frozen screen says of the chat. When the agent deleted it, keys typed before
+    /// the screen was drawn were meant for that chat, so they do not open a new one.
+    chat: Chat,
     /// A lone q (or Q) and when it arrived: it closes the pod unless keys follow within [`Q_QUIET`].
     q: Option<(Instant, u8)>,
     pending: Option<Pending>,
@@ -211,7 +214,8 @@ impl Loop {
             waking: false,
             queue: Vec::new(),
             thaw_at: UNIX_EPOCH,
-            thawed_with: Vec::new(),
+            thawed_from: None,
+            chat: Chat::Saved,
             drawn_at: None,
             q: None,
             pending: None,
@@ -425,6 +429,11 @@ impl Loop {
                 b = remove_all(&remove_all(&b, FOCUS_IN), FOCUS_OUT);
             }
             let after_drawn = self.drawn_at.is_none_or(|d| at > d);
+            // a terminal's own replies (cursor reports, device attributes) are not keys
+            b = split_replies(&b).1;
+            if !focused && !after_drawn && self.chat == Chat::Deleted {
+                return; // typed for the deleted chat, not to start a new one
+            }
             if !focused && b.is_empty() {
             } else if !focused && self.q.is_none() && (b == b"q" || b == b"Q") && after_drawn {
                 self.q = Some((at, b[0])); // closes unless more keys follow within Q_QUIET
@@ -544,9 +553,12 @@ impl Loop {
             .as_ref()
             .and_then(Proc::exit_status)
             .is_some_and(|s| !s.success());
-        if !(soon && failed && !self.thawed_with.is_empty()) {
+        if !(soon && failed) {
             return false;
         }
+        let Some(frozen) = self.thawed_from.clone() else {
+            return false;
+        };
         let Some(mut c) = self.cur.take() else {
             return false;
         };
@@ -554,12 +566,11 @@ impl Loop {
         let status = c.exit_status().map_or(1, super::exit_code);
         self.waking = false;
         self.queue.clear();
-        let now = screen::local(SystemTime::now());
-        self.p.state = "frozen".into();
-        self.p.resume.clone_from(&self.thawed_with);
-        self.p.frozen_at = Some(now);
-        self.p.child = 0;
-        self.p.mb = 0;
+        // back to the frozen pod as it was (its sid keeps rivals right); a pin set since stays
+        self.p = Pod {
+            pinned: self.p.pinned,
+            ..frozen
+        };
         self.save();
         self.sinks
             .screen
@@ -716,6 +727,7 @@ impl Loop {
         self.p.child = 0;
         self.save();
         let chat = if gone { Chat::Deleted } else { Chat::Saved };
+        self.chat = chat;
         let s = screen::frozen_screen(&title, self.agent.name(), mb, now, chat);
         self.sinks.screen.print(&s);
         if self.set.cfg.wake_on_focus {
@@ -733,7 +745,7 @@ impl Loop {
         self.q = None; // key thaws already put a waiting q in keys; a socket thaw drops it
         self.sinks.screen.print(CLEAR);
         let args = self.p.resume.get(1..).unwrap_or_default().to_vec();
-        self.thawed_with.clone_from(&self.p.resume);
+        self.thawed_from = Some(self.p.clone());
         // before the start: a fast agent's first output must not predate the thaw time,
         // or the queued keys would wait the whole READY_MAX
         let now = SystemTime::now();

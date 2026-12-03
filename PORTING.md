@@ -1072,7 +1072,17 @@ opencode found three thaw bugs; Gemini 4 Neon then reviewed the fixes twice.
 
 New command: `cryopod audit` (read-only): the agents running now, their memory, and which run
 outside cryopod. Frozen pods count on their own; agent-named helpers (`claude
---chrome-native-host`, codex's `app-server`) get no row. Gemini runs as `node`, so a Gemini
-outside cryopod is not listed.
+--chrome-native-host`, codex's `app-server`) get no row. Agents that run as `node` or `bun`
+scripts (gemini, qwen) are named by their script; Python agents (hermes) are not listed yet.
+
+A second review (a Claude reviewer, Gemini's quota being used up) of the safety net found: a
+failed resume left the pod file with an empty sid (a frozen pod with no sid blocks its rivals'
+freezes), and a terminal reply on the frozen screen counted as a key, so a fast-failing resume
+could loop. The pod now goes back to the frozen record as it was, and terminal replies never
+thaw. Keys typed while a fast freeze waits are dropped when the agent deleted its chat.
+Tests: `a_resume_that_fails_at_once_keeps_the_pod` (extended),
+`keys_typed_during_a_fast_freeze_do_not_open_a_new_chat_when_the_chat_was_deleted`. Left as
+is: an agent quit with an error code within 10 s of a thaw also shows the failed-resume screen
+(q closes); `cryopod thaw` reports success before the agent can fail.
 
 README: shortened; the per-agent session details moved to docs/sessions.md.

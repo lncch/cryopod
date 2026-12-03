@@ -1596,6 +1596,7 @@ fn a_resume_that_fails_at_once_keeps_the_pod() {
     let out = cli(&s, &["freeze", &id, "--force"]);
     assert!(out.contains("frozen"), "{out}");
     pty.wait_for("Press any key to thaw");
+    let frozen = pod_file(&s, &id);
     pty.master.try_clone().unwrap().write_all(b"x").unwrap();
     wait_starts(&s, 2);
     pty.wait_for("exited right after the thaw");
@@ -1604,8 +1605,20 @@ fn a_resume_that_fails_at_once_keeps_the_pod() {
         "the agent's message is not on screen"
     );
     assert!(child.try_wait().unwrap().is_none(), "the pod ended");
-    assert_eq!(pod_file(&s, &id)["state"], "frozen");
+    // review #1: the pod file is the frozen one again (an empty sid would block rivals)
+    let again = pod_file(&s, &id);
+    for k in ["state", "sid", "title", "mb", "frozen_at", "resume"] {
+        assert_eq!(again[k], frozen[k], "{k} after the failed resume");
+    }
+    // review #2: a terminal reply (device attributes) is not a key: no new thaw
     thread::sleep(Duration::from_millis(400));
+    pty.master
+        .try_clone()
+        .unwrap()
+        .write_all(b"\x1b[?62;22c")
+        .unwrap();
+    thread::sleep(Duration::from_millis(800));
+    assert_eq!(starts(&s), 2, "a terminal reply thawed the pod");
     pty.master.try_clone().unwrap().write_all(b"y").unwrap();
     wait_starts(&s, 3);
     let argv = start_lines(&s)[2]["argv"].to_string();
@@ -1615,4 +1628,57 @@ fn a_resume_that_fails_at_once_keeps_the_pod() {
     );
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     let _ = wait_exit(&mut child);
+}
+
+/// Review #4 of the safety net: keys typed while a fast freeze waits (the agent exits within
+/// the wait, so the loop is busy) are read after the frozen screen is drawn. When the agent
+/// deleted its chat, they must not open a new one.
+#[test]
+fn keys_typed_during_a_fast_freeze_do_not_open_a_new_chat_when_the_chat_was_deleted() {
+    let s = Scratch::new();
+    let proj = s.dir.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    let gh = s.dir.join("gh");
+    let chat = gh.join("tmp/p/chats/session-a.jsonl");
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "gemini"]);
+    // exits 2 s after the SIGTERM, inside the 4 s wait
+    cmd.current_dir(&proj)
+        .env("CRYOPOD_GEMINI_HOME", &gh)
+        .env("FAKE_RM_ON_TERM", &chat)
+        .env("FAKE_TERM_DELAY", "2s")
+        .env("CRYOPOD_TERM_WAIT", "4s");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let cwd = pod_file(&s, &id)["cwd"].as_str().unwrap().to_owned();
+    fs::create_dir_all(chat.parent().unwrap()).unwrap();
+    fs::write(gh.join("tmp/p/.project_root"), &cwd).unwrap();
+    let start = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let head = serde_json::json!({"sessionId": "g-1", "startTime": start, "kind": "main"});
+    fs::write(&chat, format!("{head}\n")).unwrap();
+    let out = thread::scope(|sc| {
+        let freeze = sc.spawn(|| cli(&s, &["freeze", &id, "--force"]));
+        thread::sleep(Duration::from_millis(1200)); // after the SIGTERM, before the exit
+        pty.master
+            .try_clone()
+            .unwrap()
+            .write_all(b"yes go ahead\r")
+            .unwrap();
+        freeze.join().unwrap()
+    });
+    assert!(out.contains("frozen"), "freeze: {out}");
+    assert!(
+        !fs::read_to_string(s.log())
+            .unwrap()
+            .contains("yes go ahead"),
+        "the keys reached the agent before the SIGTERM: the test did not set up its case"
+    );
+    pty.wait_for("deleted this chat");
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(starts(&s), 1, "the typed keys started a new chat");
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
