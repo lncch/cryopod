@@ -31,6 +31,8 @@ const READY_QUIET: Duration = Duration::from_millis(300);
 const READY_MAX: Duration = Duration::from_secs(5);
 /// How often a thawing pod checks whether the agent is ready.
 const WAKE_POLL: Duration = Duration::from_millis(50);
+/// An agent that fails this soon after a thaw failed to resume: the pod stays frozen.
+const THAW_FAIL_WINDOW: Duration = Duration::from_secs(10);
 /// q closes the frozen pod only if nothing follows it this soon.
 const Q_QUIET: Duration = Duration::from_millis(300);
 /// After a hangup is forwarded, how long the agent gets to exit.
@@ -151,6 +153,8 @@ pub(super) struct Loop {
     waking: bool,
     queue: Vec<u8>,
     thaw_at: SystemTime,
+    /// The resume command of the last thaw: a failed resume freezes back to it.
+    thawed_with: Vec<String>,
     /// When the frozen screen was drawn; a q typed before it is a wake key.
     drawn_at: Option<Instant>,
     /// A lone q (or Q) and when it arrived: it closes the pod unless keys follow within [`Q_QUIET`].
@@ -207,6 +211,7 @@ impl Loop {
             waking: false,
             queue: Vec::new(),
             thaw_at: UNIX_EPOCH,
+            thawed_with: Vec::new(),
             drawn_at: None,
             q: None,
             pending: None,
@@ -332,6 +337,9 @@ impl Loop {
                         if !held.is_empty() && chat == Chat::Saved {
                             let _ = self.thaw(held);
                         }
+                        continue;
+                    }
+                    if self.resume_failed() {
                         continue;
                     }
                     return self.agent_exited();
@@ -524,6 +532,45 @@ impl Loop {
         }
     }
 
+    /// After the agent exited: if it failed soon after a thaw, the resume did not work (its
+    /// chat is gone, or the agent changed). The pod freezes back with the agent's message left
+    /// on screen, so the tab stays and a key tries again.
+    fn resume_failed(&mut self) -> bool {
+        let soon = SystemTime::now()
+            .duration_since(self.thaw_at)
+            .is_ok_and(|d| d < THAW_FAIL_WINDOW);
+        let failed = self
+            .cur
+            .as_ref()
+            .and_then(Proc::exit_status)
+            .is_some_and(|s| !s.success());
+        if !(soon && failed && !self.thawed_with.is_empty()) {
+            return false;
+        }
+        let Some(mut c) = self.cur.take() else {
+            return false;
+        };
+        c.end(&self.sinks.screen);
+        let status = c.exit_status().map_or(1, super::exit_code);
+        self.waking = false;
+        self.queue.clear();
+        let now = screen::local(SystemTime::now());
+        self.p.state = "frozen".into();
+        self.p.resume.clone_from(&self.thawed_with);
+        self.p.frozen_at = Some(now);
+        self.p.child = 0;
+        self.p.mb = 0;
+        self.save();
+        self.sinks
+            .screen
+            .print(&screen::resume_failed_screen(self.agent.name(), status));
+        if self.set.cfg.wake_on_focus {
+            self.sinks.screen.focus_on();
+        }
+        self.drawn_at = Some(Instant::now());
+        true
+    }
+
     fn agent_exited(&mut self) -> i32 {
         let Some(mut c) = self.cur.take() else {
             return 1;
@@ -686,6 +733,7 @@ impl Loop {
         self.q = None; // key thaws already put a waiting q in keys; a socket thaw drops it
         self.sinks.screen.print(CLEAR);
         let args = self.p.resume.get(1..).unwrap_or_default().to_vec();
+        self.thawed_with.clone_from(&self.p.resume);
         // before the start: a fast agent's first output must not predate the thaw time,
         // or the queued keys would wait the whole READY_MAX
         let now = SystemTime::now();

@@ -114,6 +114,11 @@ func main() {
 		fmt.Println("one-shot answer")
 		return
 	}
+	// As gemini when its chat is gone: a resume fails at once.
+	if os.Getenv("FAKE_FAIL_RESUME") == "1" && slices.Contains(args, "--resume") {
+		fmt.Print("Error resuming session: No previous sessions found for this project.\r\n")
+		os.Exit(42)
+	}
 
 	var bg *exec.Cmd
 	var bgMu sync.Mutex

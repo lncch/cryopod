@@ -135,6 +135,9 @@ How cryopod finds each agent's session id: [docs/sessions.md](docs/sessions.md).
   [docs/sessions.md](docs/sessions.md#agent-limits).
 - A pod killed without cleanup (`kill -9`, a crash) can leave its file behind, and `list` may
   keep showing it. Clear it with `cryopod forget <id>`, which refuses a live pod.
+- If an agent fails within 10 s of a thaw (its chat is gone, or a new version changed its
+  resume flag), the pod stays frozen with the agent's message on screen; a key tries again.
+  This also catches an agent you quit with an error code right after thawing it: press `q`.
 - The key you press to thaw can be lost when the agent starts slowly (Hermes takes about
   10 s). The thaw itself works; press the key again.
 - In zsh and bash, a function named like an agent (`goose() { ... }`) must come before the

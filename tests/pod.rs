@@ -1580,3 +1580,39 @@ fn keys_held_at_a_slow_freeze_do_not_open_a_new_chat_when_the_chat_was_deleted()
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
+
+/// Review of 69d0be4 #5: when a thaw's resume fails at once (the agent's chat is gone, or the
+/// agent changed), the pod used to end with the agent and the tab closed. Now the pod stays
+/// frozen with the agent's message on screen, and a key tries again.
+#[test]
+fn a_resume_that_fails_at_once_keeps_the_pod() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    cmd.env("FAKE_FAIL_RESUME", "1");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "{out}");
+    pty.wait_for("Press any key to thaw");
+    pty.master.try_clone().unwrap().write_all(b"x").unwrap();
+    wait_starts(&s, 2);
+    pty.wait_for("exited right after the thaw");
+    assert!(
+        pty.output().contains("No previous sessions found"),
+        "the agent's message is not on screen"
+    );
+    assert!(child.try_wait().unwrap().is_none(), "the pod ended");
+    assert_eq!(pod_file(&s, &id)["state"], "frozen");
+    thread::sleep(Duration::from_millis(400));
+    pty.master.try_clone().unwrap().write_all(b"y").unwrap();
+    wait_starts(&s, 3);
+    let argv = start_lines(&s)[2]["argv"].to_string();
+    assert!(
+        argv.contains("--resume"),
+        "the retry dropped the resume: {argv}"
+    );
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    let _ = wait_exit(&mut child);
+}

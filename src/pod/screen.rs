@@ -151,6 +151,14 @@ pub(super) fn frozen_screen(
     )
 }
 
+/// Drawn below the agent's own last output (no clear), so its error message stays readable.
+pub(super) fn resume_failed_screen(agent: &str, status: i32) -> String {
+    format!(
+        "{RESET}\r\n\r\n   ❄  {agent} exited right after the thaw (status {status}); its message is above.\r\n\
+         \x20  The pod is still frozen. Press any key to try again.   (q: stay closed)\r\n\r\n   "
+    )
+}
+
 /// Drops control characters, so a session title cannot send terminal escapes.
 pub(super) fn printable(s: &str) -> String {
     s.chars()
