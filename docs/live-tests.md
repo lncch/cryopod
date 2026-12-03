@@ -329,3 +329,18 @@ Notes:
   `opencode/deepseek-v4.1-flash-free`.
 
 Not tested: terminal apps other than tmux in this round, auto-freeze, Linux.
+
+### Re-run on the fix build (2026-12-04, release build of 69d0be4)
+
+- **Codex:** freeze, then key thaw. `ps` showed `codex resume 01a23de5-... -m gpt-5.6-luna -c
+  model_reasoning_effort=low -c check_for_update_on_startup=false`; no update menu, and the thaw
+  key `z` reached the input box. PASS.
+- **Gemini:** prompt sent and cancelled with Esc before any reply, then `freeze --force`: the chat
+  file was gone after the freeze (2 chat files before, 1 after), the frozen screen read `gemini
+  deleted this chat as it closed, so there is nothing to resume.`, the saved resume command was
+  `gemini -m gemini-2.5-flash` (no `--resume`), and a key started a new Gemini chat; the pod kept
+  running. PASS.
+- **opencode:** not re-run. The Mac's load average was over 200 (parallel builds), and
+  `opencode session list` took 31 to 40 s, past cryopod's 30 s deadline, so the freeze refused
+  with `session id: not found`. That message now says the list timed out (commit 32ace91). The
+  thaw env is covered by the pod test `opencode_thaw_turns_off_its_update_dialog`.
