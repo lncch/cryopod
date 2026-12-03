@@ -204,6 +204,52 @@ fn read_session(path: &Path) -> Option<(Value, usize, bool)> {
     Some((head, messages, queued))
 }
 
+impl Auggie {
+    /// The project's session files. One that cannot be read and may be new refuses.
+    fn sessions(
+        &self,
+        dir: &Path,
+        proj: &str,
+        floor: SystemTime,
+    ) -> Result<Vec<Session>, FindError> {
+        let mut all = Vec::new();
+        for path in list(dir, |n| {
+            Path::new(n).extension().is_some_and(|e| e == "jsonl")
+        }) {
+            let id = path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            let written = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let Some((head, messages, queued)) = read_session(&path) else {
+                if written.is_none_or(|t| t >= floor) {
+                    return Err(FindError::Ambiguous(format!(
+                        "auggie session file {id} cannot be read; cryopod will not guess"
+                    )));
+                }
+                continue;
+            };
+            let s = |k: &str| head.get(k).and_then(Value::as_str).unwrap_or_default();
+            if s("id") != id || s("cwd") != proj {
+                continue;
+            }
+            all.push(Session {
+                born: OffsetDateTime::parse(s("timestamp"), &Rfc3339)
+                    .ok()
+                    .map(SystemTime::from),
+                child: !s("parentSession").is_empty(),
+                filed: (self.1)(&path),
+                written,
+                messages,
+                queued,
+                id,
+            });
+        }
+        Ok(all)
+    }
+}
+
 impl Agent for Auggie {
     fn base(&self) -> &Base {
         &self.0
@@ -249,40 +295,7 @@ impl Agent for Auggie {
         let proj = scope("auggie", &pod.cwd).to_string_lossy().into_owned();
         let dir = home.join("sessions-v2").join(folder(&proj));
         let floor = born_after(pod.started);
-        let mut all = Vec::new();
-        for path in list(&dir, |n| {
-            Path::new(n).extension().is_some_and(|e| e == "jsonl")
-        }) {
-            let id = path
-                .file_stem()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_owned();
-            let written = fs::metadata(&path).and_then(|m| m.modified()).ok();
-            let Some((head, messages, queued)) = read_session(&path) else {
-                if written.is_none_or(|t| t >= floor) {
-                    return Err(FindError::Ambiguous(format!(
-                        "auggie session file {id} cannot be read; cryopod will not guess"
-                    )));
-                }
-                continue;
-            };
-            let s = |k: &str| head.get(k).and_then(Value::as_str).unwrap_or_default();
-            if s("id") != id || s("cwd") != proj {
-                continue;
-            }
-            all.push(Session {
-                born: OffsetDateTime::parse(s("timestamp"), &Rfc3339)
-                    .ok()
-                    .map(SystemTime::from),
-                child: !s("parentSession").is_empty(),
-                filed: (self.1)(&path),
-                written,
-                messages,
-                queued,
-                id,
-            });
-        }
+        let all = self.sessions(&dir, &proj, floor)?;
         let recorded = pod.recorded_id();
         let is_new = |x: &Session| x.born.is_some_and(|t| t >= floor);
         if let Some(old) = all
@@ -324,7 +337,14 @@ impl Agent for Auggie {
             |x| &x.id,
             // the header is stamped when auggie starts, the file is created after the first
             // reply: the later one says when the session first held a chat
-            |x| x.filed.max(x.born),
+            // only for a header from this run: an old file copied in has a new birth time
+            |x| {
+                if is_new(x) {
+                    x.filed.max(x.born)
+                } else {
+                    x.born
+                }
+            },
             |x| x.written,
             "auggie",
         )?;

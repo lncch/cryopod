@@ -1364,7 +1364,7 @@ fn terminal_replies_reach_a_thawing_agent_at_once() {
     pty.master
         .try_clone()
         .unwrap()
-        .write_all(b"\x1b[?62;22c\x1b[?1u")
+        .write_all(b"\x1b[I\x1b[?62;22c\x1b[?1u")
         .unwrap();
     while !input_after_start(&s, 2, "62;22c") {
         assert!(Instant::now() < deadline, "the reply never arrived");

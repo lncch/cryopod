@@ -934,12 +934,14 @@ and wave-2 `rivals()` calls lose the table argument again.
 ## After v0.5.0: fixes from a five-part review (2026-12-03)
 
 Five reviewers read v0.5.0 against the agents' own source and the pod runtime. Each fix below
-has a test that failed first.
+has a test that failed first, except where it says otherwise.
 
 1. **Held keys after a forced freeze that timed out.** Keys typed while a freeze waited for the
    agent were released only by the next key or tick (up to 5 min). The loop now wakes at the
    lapse. An exit that arrives while the freeze still waits finishes the freeze instead of
-   sending the keys to the dead agent. Test: `held_keys_flush_when_the_freeze_lapses`.
+   sending the keys to the dead agent, and a lapse that finds the agent already exited waits for
+   its exit event. Test: `held_keys_flush_when_the_freeze_lapses`. The exit at the moment of
+   the lapse is a timing race with no test.
 2. **Kitty key releases** (`CSI code ; mods:3 u`) counted as typed text and blocked freezes.
    They now type nothing. Test: `kitty_release_events_type_nothing`.
 3. **`freeze --idle 3h --force`** froze every pod, since `--force` skips the idle check. `--force`
@@ -954,17 +956,20 @@ has a test that failed first.
    plain `auggie` pod refused almost every freeze ("started before your first key"). The
    first-key rule now uses the later of the header time and the file's birth time. Test:
    `auggie_header_from_startup_file_from_the_first_reply`.
-7. A config file that cannot be read as TOML is still ignored, but cryopod now prints why.
-   `install.sh` takes `CRYOPOD_VERSION=0.5.0` without the `v`.
+7. A config file that cannot be read as TOML is still ignored, but cryopod now prints why (no
+   test checks the message). `install.sh` takes `CRYOPOD_VERSION=0.5.0` without the `v`
+   (checked by hand: the old script says `no release found (got '0.5.0')`, the new one
+   installs it; no automated test).
 
 8. **Terminal replies after a thaw** waited with the queued keys until the agent's output went
    quiet (300 ms or more). qwen-code gives its Kitty probe 200 ms
    (`packages/cli/src/ui/utils/kittyProtocolDetector.ts:120-123`), so after a thaw it started
    without Kitty keys and the late reply landed in its prompt. A stdin chunk made only of
    replies (DA, CPR, DECRPM, window reports, `CSI ? u`, OSC/DCS/APC strings) now goes straight
-   to the agent; keys, focus and mouse reports still wait. A reply split across chunks still
+   to the agent; keys and mouse reports still wait, in order. Focus reports count as replies:
+   Ghostty sends one in the same chunk as its probe answers. A reply split across chunks still
    waits. Tests: `terminal_replies_reach_a_thawing_agent_at_once` (313 ms before),
-   `only_replies_table`.
+   `split_replies_table`.
 9. **bash on macOS**: setup wrote `~/.bash_profile` only if it existed. A login bash reads the
    first of `.bash_profile`, `.bash_login` and `.profile`; that one now gets the block when it
    does not load `.bashrc`, and uninstall cleans all three. Test:
@@ -973,6 +978,20 @@ has a test that failed first.
     wins, silently. `setup` now names it and shows `alias claude='cryopod run claude <your
     flags>'`. `cryopod alias` output is unchanged (the Go goldens pin it). Test:
     `setup_warns_about_an_own_agent_alias`.
+
+### Outside review of the fixes (Gemini 4 Neon, 2026-12-03)
+
+Eleven items. Fixed, each with a test that failed first: Ghostty's probe answers start with a
+focus report, so whole-chunk matching never fired there (now split per sequence); the reply
+parser took control bytes inside a sequence as part of a reply; Kitty releases of arrows,
+Delete and F-keys (`CSI 1;1:3A`, `CSI 3;1:3~`) still blocked freezes; an old auggie file copied
+in with its times kept had a new birth time and could be taken (the birth time now counts only
+for a header from this run); a goose session without a folder matched every folderless row;
+`alias\tname=` and `alias -g name=` were not noticed. Fixed without a test: the lapse and the
+agent's exit at the same moment.
+Not changed: an unreadable `~/.bash_profile` is skipped like bash itself skips it ("the first
+one that exists and is readable"); `CSI 1;2R` is a cursor report or Shift+F3 and passes early
+either way; auggie on a file system without birth times keeps the old refusal (safe).
 
 Left open, written in the README: cursor-agent's in-agent `/resume` into another folder's chat
 (a guard across all folders would block every pod while any older chat elsewhere is in use),

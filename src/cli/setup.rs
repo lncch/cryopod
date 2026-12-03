@@ -75,17 +75,17 @@ fn rc_files(shell: &str, home: &Path) -> Option<Vec<PathBuf>> {
 fn own_aliases(rc: &[u8]) -> Vec<(&'static str, String)> {
     let mut found = Vec::new();
     for line in String::from_utf8_lossy(rc).lines() {
-        let t = line.trim_start();
-        let Some(rest) = t.strip_prefix("alias ") else {
+        let mut words = line.split_whitespace();
+        if words.next() != Some("alias") {
+            continue;
+        }
+        // the first word after any flags (`alias -g`, fish `alias --save`)
+        let Some(w) = words.find(|w| !w.starts_with('-')) else {
             continue;
         };
-        let rest = rest.trim_start();
         for n in agents::names() {
-            if rest
-                .strip_prefix(n)
-                .is_some_and(|a| a.starts_with('=') || a.starts_with(' '))
-            {
-                found.push((n, t.to_owned()));
+            if w == n || w.strip_prefix(n).is_some_and(|a| a.starts_with('=')) {
+                found.push((n, line.trim().to_owned()));
             }
         }
     }
@@ -544,7 +544,7 @@ mod tests {
         let rc = home.path().join(".zshrc");
         fs::write(
             &rc,
-            "alias claude=\"claude --model opus\"\n  alias goose='goose session'\n# alias codex=x\nalias claudex=y\n",
+            "alias claude=\"claude --model opus\"\n  alias goose='goose session'\n# alias codex=x\nalias claudex=y\nalias\tcrush='crush -y'\nalias -g droid='droid --auto'\n",
         )
         .expect("write");
         let (_, out) = setup_with(home.path(), "/bin/zsh", None, &["--yes"]);
@@ -552,7 +552,9 @@ mod tests {
             out.contains(
                 "already has its own alias for claude: alias claude=\"claude --model opus\""
             ) && out.contains("alias claude='cryopod run claude <your flags>'")
-                && out.contains("already has its own alias for goose"),
+                && out.contains("already has its own alias for goose")
+                && out.contains("already has its own alias for crush")
+                && out.contains("already has its own alias for droid"),
             "{out}"
         );
         assert!(

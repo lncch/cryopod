@@ -16,7 +16,7 @@ use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 use super::proxy::{self, Proc, Sinks};
 use super::safety::{self, Force, UserPin};
 use super::screen::{self, CLEAR, FOCUS_IN, FOCUS_OUT};
-use super::unsent::{only_replies, Unsent};
+use super::unsent::{split_replies, Unsent};
 use crate::agents::{self, Agent, FindError, Info, PodView};
 use crate::config::Config;
 use crate::procs::{self, Table};
@@ -278,7 +278,11 @@ impl Loop {
                 (None, false) => None,
             };
             // a freeze that waits for the agent lapses on time, so held keys go out then
-            let lapse = self.pending.as_ref().map(|p| p.at + 2 * self.set.term_wait);
+            let lapse = self
+                .pending
+                .as_ref()
+                .filter(|_| !self.agent_gone())
+                .map(|p| p.at + 2 * self.set.term_wait);
             let deadline = match (deadline, lapse) {
                 (Some(d), Some(l)) => Some(d.min(l)),
                 (d, l) => d.or(l),
@@ -424,15 +428,13 @@ impl Loop {
             return;
         }
         if self.waking {
-            // The terminal's answer to the new agent's startup query goes now: agents wait for
-            // it briefly (qwen-code 200 ms), and the queue waits for their output to go quiet.
-            if only_replies(&b) {
-                if let Some(c) = &self.cur {
-                    c.send(b);
-                }
-                return;
+            // The terminal's answers to the new agent's startup queries go now: agents wait for
+            // them briefly (qwen-code 200 ms), and the queue waits for their output to go quiet.
+            let (replies, rest) = split_replies(&b);
+            if let (Some(c), false) = (&self.cur, replies.is_empty()) {
+                c.send(replies);
             }
-            self.queue.extend_from_slice(&b);
+            self.queue.extend_from_slice(&rest);
             return;
         }
         self.send(b);
@@ -474,10 +476,12 @@ impl Loop {
     /// Whether a freeze still waits for the agent; it expires 2 x the wait after the SIGTERM.
     /// On expiry the agent kept running, so keys held meanwhile go to it.
     fn freeze_pending(&mut self) -> bool {
+        // an agent that already exited finishes the freeze: its exit event is on the way
         if self
             .pending
             .as_ref()
             .is_some_and(|p| p.at.elapsed() >= 2 * self.set.term_wait)
+            && !self.agent_gone()
         {
             self.pending = None;
             let held = mem::take(&mut self.queue);
@@ -486,6 +490,11 @@ impl Loop {
             }
         }
         self.pending.is_some()
+    }
+
+    /// Whether the running agent has exited (its exit event may still be queued).
+    fn agent_gone(&self) -> bool {
+        self.cur.as_ref().is_some_and(|c| c.exit_status().is_some())
     }
 
     fn last_output(&self) -> Option<SystemTime> {

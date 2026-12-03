@@ -2585,3 +2585,48 @@ fn auggie_header_from_startup_file_from_the_first_reply() {
     a.1 = |_| Some(now() - Duration::from_secs(90));
     assert!(ambiguous(&a.find(&p)));
 }
+
+/// An old auggie session copied in with its times kept (`cp -p`, a sync) has a new file birth
+/// but an old header: it is not the pod's.
+#[test]
+fn auggie_old_session_copied_in_is_not_new() {
+    let home = TempDir::new();
+    let h = home.path();
+    let ago = |s| now() - Duration::from_secs(s);
+    auggie_session(h, "/w", U2, ago(100_000), ago(100_000), 2, &json!({}));
+    let mut p = pod(Some(h));
+    p.started = ago(100);
+    p.prompt_since = Some(ago(80));
+    let mut a = auggie();
+    a.1 = |_| Some(now() - Duration::from_secs(75));
+    let got = a.find(&p);
+    assert!(
+        matches!(got, Ok(None)),
+        "took {:?}",
+        got.map(|i| i.map(|i| i.sid))
+    );
+}
+
+/// A recorded goose session with no folder must not match every other folderless row.
+#[test]
+fn goose_recorded_session_without_a_folder() {
+    let home = TempDir::new();
+    goose_db(
+        home.path(),
+        &[
+            ("20261201_1", "", now() - MIN, "user", None, 3),
+            (
+                "20261201_2",
+                "",
+                now() + Duration::from_secs(3),
+                "user",
+                None,
+                2,
+            ),
+        ],
+    );
+    let mut p = pod(Some(home.path()));
+    p.recorded = Some("20261201_1".into());
+    let got = goose().find(&p).map(|i| i.map(|i| i.sid));
+    assert_eq!(got.ok().flatten().as_deref(), Some("20261201_1"));
+}

@@ -191,7 +191,9 @@ impl Agent for Goose {
         // pod's when the pod resumed a session made elsewhere: search that folder too.
         let rec_dir = rec
             .as_ref()
-            .map_or(pod.cwd.as_str(), |r| r.str("working_dir"));
+            .map(|r| r.str("working_dir"))
+            .filter(|d| !d.is_empty())
+            .unwrap_or(pod.cwd.as_str());
         let fresh = rows(
             &con,
             "SELECT * FROM sessions WHERE working_dir = ?1 OR working_dir = ?2",

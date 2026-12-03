@@ -321,6 +321,13 @@ impl Unsent {
         self.state = State::Ground;
         let p = self.params.as_slice();
         let first = p.first().copied();
+        // Kitty key release (`code ; mods:3`, any final byte): nothing was typed
+        if p.split(|&c| c == b';')
+            .nth(1)
+            .is_some_and(|m| m.ends_with(b":3"))
+        {
+            return;
+        }
         match final_byte {
             // DECRPM reply ESC [ ? n ; m $ y
             b'y' if !p.ends_with(b"$") => self.unknown(),
@@ -335,11 +342,6 @@ impl Unsent {
             },
             b'm' if first != Some(b'<') => self.unknown(),
             b'c' if !matches!(first, Some(b'?' | b'>')) => self.unknown(),
-            // Kitty key release (`code ; mods:3`): nothing was typed
-            b'u' if p
-                .split(|&c| c == b';')
-                .nth(1)
-                .is_some_and(|m| m.ends_with(b":3")) => {}
             b'u' => match p {
                 b"13" | b"13;1" => self.enter_key(),
                 b"99;5" => self.reset(),
@@ -359,44 +361,51 @@ impl Unsent {
     }
 }
 
-/// Whether a stdin chunk holds only terminal replies: DA (`CSI ? c`, `CSI > c`), CPR, DECRPM,
-/// window reports, Kitty flags (`CSI ? u`) and OSC/DCS/APC strings. Keys, focus and mouse
-/// reports are not replies. A reply split across chunks is not seen as one.
-pub(crate) fn only_replies(mut b: &[u8]) -> bool {
-    if b.is_empty() {
-        return false;
+/// Splits a stdin chunk into terminal replies and the rest, each in order. Replies are DA
+/// (`CSI ? c`, `CSI > c`), CPR, DECRPM, window reports, Kitty flags (`CSI ? u`), focus reports
+/// and OSC/DCS/APC strings. Keys and mouse reports are the rest. A reply split across chunks
+/// is not seen as one.
+pub(crate) fn split_replies(b: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (mut replies, mut rest) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < b.len() {
+        if let Some(n) = reply_len(&b[i..]) {
+            replies.extend_from_slice(&b[i..i + n]);
+            i += n;
+        } else {
+            rest.push(b[i]);
+            i += 1;
+        }
     }
-    while !b.is_empty() {
-        let Some(n) = reply_len(b) else {
-            return false;
-        };
-        b = &b[n..];
-    }
-    true
+    (replies, rest)
 }
 
 /// The length of the terminal reply that starts `b`, if one does.
 fn reply_len(b: &[u8]) -> Option<usize> {
     match b {
         [0x1b, b'[', rest @ ..] => {
-            let end = rest.iter().position(|c| (0x40..=0x7e).contains(c))?;
+            let end = rest.iter().position(|c| !(0x20..=0x3f).contains(c))?;
             let p = &rest[..end];
+            let numbers = !p.is_empty() && p.iter().all(|c| c.is_ascii_digit() || *c == b';');
             let reply = match rest[end] {
                 b'c' => matches!(p.first(), Some(b'?' | b'>')),
-                b'R' | b't' => !p.is_empty(),
+                b'R' | b't' => numbers,
                 b'y' => p.ends_with(b"$"),
                 b'u' => p.first() == Some(&b'?'),
+                // focus reports: the agent asked for them, like a reply
+                b'I' | b'O' => p.is_empty(),
                 _ => false,
             };
             reply.then_some(end + 3)
         }
         [0x1b, b']' | b'P' | b'_', rest @ ..] => {
             for (i, &c) in rest.iter().enumerate().take(MAX_STRING) {
-                if c == 0x07 {
-                    return Some(i + 3);
-                }
-                if c == 0x1b {
-                    return (rest.get(i + 1) == Some(&b'\\')).then_some(i + 4);
+                match c {
+                    0x07 => return Some(i + 3),
+                    0x1b => return (rest.get(i + 1) == Some(&b'\\')).then_some(i + 4),
+                    // Enter, Ctrl+C and the like: typing, not a reply
+                    0x00..=0x1f | 0x7f => return None,
+                    _ => {}
                 }
             }
             None
@@ -590,6 +599,9 @@ mod tests {
             &b"abc\x1b[99;5u\x1b[99;5:3u"[..],
             b"hi\r\x1b[105;1:3u",
             b"\x1b[13;1:3u",
+            b"hi\r\x1b[1;1:3A",
+            b"hi\r\x1b[3;1:3~",
+            b"\x03\x1b[1;5:3D",
         ] {
             let mut u = Unsent::new();
             u.feed(input);
@@ -600,36 +612,43 @@ mod tests {
         assert!(u.pending(), "a release must not clear typed text");
     }
 
-    /// Terminal replies (DA, CPR, DECRPM, window reports, Kitty flags, OSC and DCS strings) pass
-    /// a thawing agent's key queue; keys, focus and mouse reports do not.
+    /// Terminal replies (DA, CPR, DECRPM, window reports, Kitty flags, focus reports, OSC, DCS
+    /// and APC strings) pass a thawing agent's key queue; keys and mouse reports wait, in order.
     #[test]
-    fn only_replies_table() {
-        for (input, want) in [
-            (&b"\x1b[?62;22c"[..], true),
-            (b"\x1b[>1;10;0c", true),
-            (b"\x1b[12;40R", true),
-            (b"\x1b[?2026;2$y", true),
-            (b"\x1b[8;50;120t", true),
-            (b"\x1b[?1u\x1b[?62c", true),
-            (b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07", true),
-            (b"\x1b]11;rgb:0/0/0\x1b\\", true),
-            (b"\x1bP>|kitty(0.36)\x1b\\", true),
-            (b"", false),
-            (b"a", false),
-            (b"\x1b[?62;22ca", false),
-            (b"\x1b[13u", false),
-            (b"\x1b[I", false),
-            (b"\x1b[<0;10;5M", false),
-            (b"\x1b[A", false),
-            (b"\x1b]11;rgb", false),
-            (b"\x1b[?62;22", false),
+    fn split_replies_table() {
+        for (input, replies, rest) in [
+            (&b"\x1b[?62;22c"[..], &b"\x1b[?62;22c"[..], &b""[..]),
+            (
+                b"\x1b[>1;10;0c\x1b[12;40R",
+                b"\x1b[>1;10;0c\x1b[12;40R",
+                b"",
+            ),
+            (
+                b"\x1b[?2026;2$y\x1b[8;50;120t",
+                b"\x1b[?2026;2$y\x1b[8;50;120t",
+                b"",
+            ),
+            (
+                b"\x1b]11;rgb:0/0/0\x07\x1bP>|kitty\x1b\\",
+                b"\x1b]11;rgb:0/0/0\x07\x1bP>|kitty\x1b\\",
+                b"",
+            ),
+            (GHOSTTY, GHOSTTY, b""),
+            (&[GHOSTTY, b"hi"].concat(), GHOSTTY, b"hi"),
+            (b"a\x1b[?1ub", b"\x1b[?1u", b"ab"),
+            (b"\x1b[A\x1b[?1u", b"\x1b[?1u", b"\x1b[A"),
+            (b"\x1b[<0;10;5M", b"", b"\x1b[<0;10;5M"),
+            (b"\x1b[13u\x1b[105;1:3u", b"", b"\x1b[13u\x1b[105;1:3u"),
+            // a control byte or a letter inside is typing, not a reply
+            (b"\x1b[1\rt", b"", b"\x1b[1\rt"),
+            (b"\x1b]x\ry\x07", b"", b"\x1b]x\ry\x07"),
+            (b"\x1b[1;1:1R", b"", b"\x1b[1;1:1R"),
+            (b"\x1b]11;rgb", b"", b"\x1b]11;rgb"),
+            (b"", b"", b""),
         ] {
-            assert_eq!(
-                only_replies(input),
-                want,
-                "{:?}",
-                String::from_utf8_lossy(input)
-            );
+            let (r, k) = split_replies(input);
+            let show = String::from_utf8_lossy(input);
+            assert_eq!((r.as_slice(), k.as_slice()), (replies, rest), "{show:?}");
         }
     }
 
