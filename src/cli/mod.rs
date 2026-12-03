@@ -1,7 +1,8 @@
-//! The command line: dispatch, `run` with its pass-through rules, `list`, `freeze`, `thaw`,
+//! The command line: dispatch, `audit`, `run` with its pass-through rules, `list`, `freeze`, `thaw`,
 //! `adopt`, `alias`, `setup`, `uninstall` and `version`.
 
 mod adopt;
+mod audit;
 mod close;
 mod config;
 mod forget;
@@ -35,6 +36,7 @@ const USAGE: &str = "usage:
   cryopod run <agent> [args]        start an agent in a pod
   cryopod list [--json]             pods: id, agent, state, memory, idle, title, why awake
   cryopod status [--json]           summary: auto-freeze state, pod counts, memory saved
+  cryopod audit [--json]            running agents, their memory, which are outside cryopod
   cryopod freeze <id>... [--force] [--min-idle 20m] | --idle 3h [--dry-run]
   cryopod thaw <id>... | --all
   cryopod pause [--for 2h]          pause auto-freeze (alias: off)
@@ -62,6 +64,7 @@ pub(crate) fn main(args: &[String]) -> i32 {
         return 2;
     };
     match cmd.as_str() {
+        "audit" => audit::audit(rest),
         "run" => run::run(rest),
         "list" | "ls" => list::list(rest),
         "status" => status::status(rest),

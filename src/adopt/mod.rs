@@ -420,7 +420,7 @@ impl Adopter {
         out
     }
 
-    fn cwd_of(&self, pid: i32) -> String {
+    pub(crate) fn cwd_of(&self, pid: i32) -> String {
         let Ok(out) = self.stdout_of("lsof", &["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()])
         else {
             return String::new();
@@ -561,7 +561,7 @@ fn in_mux_or_agent(t: &Table, pid: i32) -> bool {
 /// Pid or any ancestor was started from the cryopod executable (a pod). Pods re-exec as
 /// argv[0]=<agent>, so argv and comm lie; the executable file does not. An unreadable
 /// executable is an error: the caller must not treat that as "not a pod".
-fn under_pod(t: &Table, pid: i32) -> io::Result<bool> {
+pub(crate) fn under_pod(t: &Table, pid: i32) -> io::Result<bool> {
     let mut unknown = None;
     for p in t.ancestors(pid) {
         match procs::exec_path(p) {

@@ -56,6 +56,7 @@ Most of the time you do nothing. A pod freezes itself when it has been idle and 
 check passes. Press any key in the frozen tab to thaw.
 
 ```sh
+cryopod audit [--json]            # read-only: running agents, their memory, which are outside cryopod
 cryopod list                      # every pod: agent, state, memory, idle time
 cryopod status [--json]           # summary: auto-freeze state, pod counts, memory saved
 cryopod freeze 4821               # freeze one pod (the id comes from `list`)
