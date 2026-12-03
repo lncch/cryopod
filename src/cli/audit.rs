@@ -1,6 +1,7 @@
 //! `cryopod audit [--json]`: read-only. Lists the AI coding agents running now, their memory,
 //! and which ones run outside cryopod. It never signals or touches a process.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io;
 
@@ -10,6 +11,7 @@ use super::out;
 use crate::adopt::{under_pod, Adopter};
 use crate::agents;
 use crate::procs::{self, Table};
+use crate::state;
 
 /// One agent process tree: the topmost agent process, with its helpers and subagents inside.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -27,7 +29,12 @@ struct Report<'a> {
     total_mb: u64,
     outside_count: usize,
     outside_mb: u64,
+    frozen_pods: usize,
 }
+
+/// Words in the command line of an agent-named helper with no chat: Claude's Chrome bridge,
+/// codex's background app server.
+const HELPERS: [&str; 2] = ["--chrome-native-host", " app-server"];
 
 const START: &str = "To start: run `cryopod setup`, then open new terminal tabs; agents started there freeze when idle.\n";
 
@@ -48,9 +55,17 @@ pub(super) fn audit(args: &[String]) -> i32 {
         }
     };
     let adopter = Adopter::real();
-    let rows = scan(&t, &under_pod, &|pid| adopter.cwd_of(pid));
+    // a frozen pod is only the pod process, named like its agent: not an agent
+    let frozen: HashSet<i32> = state::list()
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| p.state == "frozen")
+        .map(|p| p.id)
+        .collect();
+    let rows = scan(&t, &frozen, &under_pod, &|pid| adopter.cwd_of(pid));
+    let frozen_pods = frozen.iter().filter(|&&id| t.get(id).is_some()).count();
     if !as_json {
-        out(&render(&rows));
+        out(&render(&rows, frozen_pods));
         return 0;
     }
     let (total_mb, outside_count, outside_mb) = totals(&rows);
@@ -59,6 +74,7 @@ pub(super) fn audit(args: &[String]) -> i32 {
         total_mb,
         outside_count,
         outside_mb,
+        frozen_pods,
     };
     match serde_json::to_string_pretty(&report) {
         Ok(s) => out(&format!("{s}\n")),
@@ -71,18 +87,26 @@ pub(super) fn audit(args: &[String]) -> i32 {
 }
 
 /// One row per agent process with no agent above it (a pod is named like its agent, so the
-/// agent under a pod folds into the pod's row), biggest first.
+/// agent under a pod folds into the pod's row), biggest first. Frozen pods (`frozen`) and
+/// helpers named like an agent ([`HELPERS`]) hold no chat and get no row.
 fn scan(
     t: &Table,
+    frozen: &HashSet<i32>,
     under_pod: &dyn Fn(&Table, i32) -> io::Result<bool>,
     folder: &dyn Fn(i32) -> String,
 ) -> Vec<Row> {
     let names = agents::names();
     let is_agent = |pid| t.get(pid).is_some_and(|p| names.contains(&p.comm.as_str()));
+    let bridge = |pid| {
+        t.get(pid)
+            .is_some_and(|p| HELPERS.iter().any(|h| p.args.contains(h)))
+    };
     let mut rows: Vec<Row> = t
         .pids()
         .filter(|&pid| {
             is_agent(pid)
+                && !frozen.contains(&pid)
+                && !bridge(pid)
                 && !t
                     .ancestors(pid)
                     .into_iter()
@@ -111,7 +135,7 @@ fn totals(rows: &[Row]) -> (u64, usize, u64) {
     )
 }
 
-fn render(rows: &[Row]) -> String {
+fn render(rows: &[Row], frozen_pods: usize) -> String {
     if rows.is_empty() {
         return format!("No AI coding agents are running.\n{START}");
     }
@@ -137,10 +161,15 @@ fn render(rows: &[Row]) -> String {
     let is = if n_out == 1 { "is" } else { "are" };
     let _ = writeln!(
         s,
-        "\n{} {agents} {uses} about {}; {n_out} {is} not under cryopod ({}).",
+        "\n{} {agents} {uses} about {}; {n_out} {is} not under cryopod ({}).{}",
         rows.len(),
         size(total),
-        size(mb_out)
+        size(mb_out),
+        match frozen_pods {
+            0 => String::new(),
+            1 => " 1 frozen pod holds none.".to_owned(),
+            n => format!(" {n} frozen pods hold none."),
+        }
     );
     s.push_str(START);
     s
@@ -190,6 +219,15 @@ mod tests {
             p(202, 201, "node", 60),
             p(300, 1, "codex", 150),
             p(400, 1, "node", 999), // not an agent
+            p(500, 1, "claude", 2), // a frozen pod: only the pod is left
+            Proc {
+                args: "claude --chrome-native-host".into(), // Claude's Chrome bridge, no chat
+                ..p(600, 1, "claude", 30)
+            },
+            Proc {
+                args: "codex app-server daemon pid-update-loop".into(), // codex's daemon
+                ..p(700, 1, "codex", 20)
+            },
         ]);
         let under_pod = |_: &Table, pid: i32| match pid {
             200 => Ok(true),
@@ -211,7 +249,7 @@ mod tests {
             folder: folder.into(),
         };
         assert_eq!(
-            scan(&t, &under_pod, &folder),
+            scan(&t, &HashSet::from([500]), &under_pod, &folder),
             [
                 row(100, "claude", 584, false, "/w/app"),
                 row(200, "claude", 463, true, ""),
@@ -240,17 +278,17 @@ mod tests {
             },
         ];
         assert_eq!(
-            render(&rows),
+            render(&rows, 3),
             "    PID  AGENT          MEMORY  CRYOPOD  FOLDER\n\
              \x20   100  cursor-agent  1741 MB  no       /w/app\n\
              2000000  claude         717 MB  yes      \n\
              \n\
-             2 agents use about 2.4 GB; 1 is not under cryopod (1.7 GB).\n\
+             2 agents use about 2.4 GB; 1 is not under cryopod (1.7 GB). 3 frozen pods hold none.\n\
              To start: run `cryopod setup`, then open new terminal tabs; agents started there freeze when idle.\n",
             "full table"
         );
         assert_eq!(
-            render(&[]),
+            render(&[], 0),
             "No AI coding agents are running.\n\
              To start: run `cryopod setup`, then open new terminal tabs; agents started there freeze when idle.\n",
             "empty table"
