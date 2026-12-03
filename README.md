@@ -25,6 +25,7 @@ about 2.4 MB.
 
 ```sh
 brew install lncch/tap/cryopod
+cryopod audit    # read-only: the agents running now and the memory they hold
 cryopod setup
 ```
 
