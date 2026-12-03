@@ -75,16 +75,23 @@ fn rc_files(shell: &str, home: &Path) -> Option<Vec<PathBuf>> {
 fn own_aliases(rc: &[u8]) -> Vec<(&'static str, String)> {
     let mut found = Vec::new();
     for line in String::from_utf8_lossy(rc).lines() {
-        let mut words = line.split_whitespace();
-        if words.next() != Some("alias") {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        // zsh `alias -s` binds a file suffix, not a command
+        if words.first() != Some(&"alias") || words.contains(&"-s") {
             continue;
         }
-        // the first word after any flags (`alias -g`, fish `alias --save`)
-        let Some(w) = words.find(|w| !w.starts_with('-')) else {
-            continue;
-        };
+        let args: Vec<&str> = words[1..]
+            .iter()
+            .copied()
+            .filter(|w| !w.starts_with('-'))
+            .collect();
         for n in agents::names() {
-            if w == n || w.strip_prefix(n).is_some_and(|a| a.starts_with('=')) {
+            // `name=value` anywhere (several on one line), or fish `alias name value`
+            let posix = args
+                .iter()
+                .any(|w| w.strip_prefix(n).is_some_and(|a| a.starts_with('=')));
+            let fish = args.len() > 1 && args[0] == n;
+            if posix || fish {
                 found.push((n, line.trim().to_owned()));
             }
         }
@@ -544,7 +551,7 @@ mod tests {
         let rc = home.path().join(".zshrc");
         fs::write(
             &rc,
-            "alias claude=\"claude --model opus\"\n  alias goose='goose session'\n# alias codex=x\nalias claudex=y\nalias\tcrush='crush -y'\nalias -g droid='droid --auto'\n",
+            "alias claude=\"claude --model opus\"\n  alias goose='goose session'\n# alias codex=x\nalias claudex=y\nalias\tcrush='crush -y'\nalias -g droid='droid --auto'\nalias ll='ls -la' qwen='qwen -y'\nalias -s kimi=less\nalias gemini\n",
         )
         .expect("write");
         let (_, out) = setup_with(home.path(), "/bin/zsh", None, &["--yes"]);
@@ -554,11 +561,14 @@ mod tests {
             ) && out.contains("alias claude='cryopod run claude <your flags>'")
                 && out.contains("already has its own alias for goose")
                 && out.contains("already has its own alias for crush")
-                && out.contains("already has its own alias for droid"),
+                && out.contains("already has its own alias for droid")
+                && out.contains("already has its own alias for qwen"),
             "{out}"
         );
         assert!(
-            !out.contains("alias for codex") && !out.contains("alias for claudex"),
+            ["codex", "claudex", "kimi", "gemini"]
+                .iter()
+                .all(|n| !out.contains(&format!("alias for {n}:"))),
             "{out}"
         );
         let home = TempDir::new();

@@ -386,7 +386,9 @@ fn reply_len(b: &[u8]) -> Option<usize> {
         [0x1b, b'[', rest @ ..] => {
             let end = rest.iter().position(|c| !(0x20..=0x3f).contains(c))?;
             let p = &rest[..end];
-            let numbers = !p.is_empty() && p.iter().all(|c| c.is_ascii_digit() || *c == b';');
+            // DECXCPR (`CSI ? 6 n`) answers `CSI ? row ; col R`
+            let n = p.strip_prefix(b"?").unwrap_or(p);
+            let numbers = !n.is_empty() && n.iter().all(|c| c.is_ascii_digit() || *c == b';');
             let reply = match rest[end] {
                 b'c' => matches!(p.first(), Some(b'?' | b'>')),
                 b'R' | b't' => numbers,
@@ -643,6 +645,12 @@ mod tests {
             (b"\x1b[1\rt", b"", b"\x1b[1\rt"),
             (b"\x1b]x\ry\x07", b"", b"\x1b]x\ry\x07"),
             (b"\x1b[1;1:1R", b"", b"\x1b[1;1:1R"),
+            // DECXCPR, the extended cursor report
+            (
+                b"\x1b[?12;40R\x1b[?12;40;1R",
+                b"\x1b[?12;40R\x1b[?12;40;1R",
+                b"",
+            ),
             (b"\x1b]11;rgb", b"", b"\x1b]11;rgb"),
             (b"", b"", b""),
         ] {

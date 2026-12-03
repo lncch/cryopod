@@ -189,14 +189,15 @@ impl Agent for Goose {
         };
         // `/new` stores the next session under the old session's folder, which is not the
         // pod's when the pod resumed a session made elsewhere: search that folder too.
+        // A folderless one (empty, or NULL in an old database) matches every folderless row:
+        // a newer one may be its `/new`, so the pod refuses.
         let rec_dir = rec
             .as_ref()
-            .map(|r| r.str("working_dir"))
-            .filter(|d| !d.is_empty())
-            .unwrap_or(pod.cwd.as_str());
+            .map_or(pod.cwd.as_str(), |r| r.str("working_dir"));
         let fresh = rows(
             &con,
-            "SELECT * FROM sessions WHERE working_dir = ?1 OR working_dir = ?2",
+            "SELECT * FROM sessions WHERE working_dir = ?1 OR working_dir = ?2 \
+             OR (?2 = '' AND working_dir IS NULL)",
             [pod.cwd.as_str(), rec_dir],
         )?
         .into_iter()

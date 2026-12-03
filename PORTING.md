@@ -993,6 +993,14 @@ Not changed: an unreadable `~/.bash_profile` is skipped like bash itself skips i
 one that exists and is readable"); `CSI 1;2R` is a cursor report or Shift+F3 and passes early
 either way; auggie on a file system without birth times keeps the old refusal (safe).
 
+Round 2 (same day) found three. My round-1 goose guard turned a safe refusal into a possible
+wrong chat when the recorded session has no folder (`/new` copies the empty folder); it is
+reverted, and NULL from an old database is matched too (the NULL path has no test: the test
+schema, like goose's, declares the column `NOT NULL`). The round-1 test that expected the
+recorded id now expects a refusal. DECXCPR answers (`CSI ? row ; col R`) count as replies. The
+alias note no longer fires on zsh `alias -s` or a bare `alias name`, and sees every
+`name=value` on a line.
+
 Left open, written in the README: cursor-agent's in-agent `/resume` into another folder's chat
 (a guard across all folders would block every pod while any older chat elsewhere is in use),
 and a zsh or bash function named like an agent defined after the cryopod block (zsh expands

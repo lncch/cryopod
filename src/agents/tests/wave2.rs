@@ -2607,7 +2607,8 @@ fn auggie_old_session_copied_in_is_not_new() {
     );
 }
 
-/// A recorded goose session with no folder must not match every other folderless row.
+/// A recorded goose session with no folder: `/new` copies that empty folder, so a newer
+/// folderless session may be the pod's. Refuse (an old database may hold NULL there too).
 #[test]
 fn goose_recorded_session_without_a_folder() {
     let home = TempDir::new();
@@ -2627,6 +2628,6 @@ fn goose_recorded_session_without_a_folder() {
     );
     let mut p = pod(Some(home.path()));
     p.recorded = Some("20261201_1".into());
-    let got = goose().find(&p).map(|i| i.map(|i| i.sid));
-    assert_eq!(got.ok().flatten().as_deref(), Some("20261201_1"));
+    let got = goose().find(&p);
+    assert!(ambiguous(&got), "took {:?}", got.map(|i| i.map(|i| i.sid)));
 }
