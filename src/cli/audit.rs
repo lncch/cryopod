@@ -95,8 +95,8 @@ fn scan(
     under_pod: &dyn Fn(&Table, i32) -> io::Result<bool>,
     folder: &dyn Fn(i32) -> String,
 ) -> Vec<Row> {
-    let names = agents::names();
-    let is_agent = |pid| t.get(pid).is_some_and(|p| names.contains(&p.comm.as_str()));
+    let agent = |pid| t.get(pid).and_then(agent_of);
+    let is_agent = |pid| agent(pid).is_some();
     let bridge = |pid| {
         t.get(pid)
             .is_some_and(|p| HELPERS.iter().any(|h| p.args.contains(h)))
@@ -114,7 +114,7 @@ fn scan(
         })
         .map(|pid| Row {
             pid,
-            agent: t.get(pid).map(|p| p.comm.clone()).unwrap_or_default(),
+            agent: agent(pid).unwrap_or_default().to_owned(),
             mb: t.tree_mb(pid),
             // An unknown answer counts as outside: audit only reports, it never acts on this.
             under_cryopod: under_pod(t, pid).unwrap_or(false),
@@ -123,6 +123,25 @@ fn scan(
         .collect();
     rows.sort_by(|a, b| b.mb.cmp(&a.mb).then(a.pid.cmp(&b.pid)));
     rows
+}
+
+/// The agent `p` runs: its own name, or the script a JS runtime runs (gemini, qwen and other
+/// agents run as `node <path>/gemini`).
+fn agent_of(p: &procs::Proc) -> Option<&'static str> {
+    let names = agents::names();
+    let by_name = |n: &str| names.iter().copied().find(|a| *a == n);
+    if let Some(a) = by_name(&p.comm) {
+        return Some(a);
+    }
+    let runtime = std::path::Path::new(&p.comm)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| matches!(n, "node" | "bun"));
+    if !runtime {
+        return None;
+    }
+    let script = p.args.split_whitespace().nth(1)?;
+    by_name(std::path::Path::new(script).file_name()?.to_str()?)
 }
 
 /// Total MB, then the count and MB of rows outside cryopod.
@@ -228,6 +247,14 @@ mod tests {
                 args: "codex app-server daemon pid-update-loop".into(), // codex's daemon
                 ..p(700, 1, "codex", 20)
             },
+            Proc {
+                args: "node /opt/homebrew/bin/gemini -m flash".into(), // gemini runs on node
+                ..p(800, 1, "node", 250)
+            },
+            Proc {
+                args: "node /srv/app/server.js".into(),
+                ..p(900, 1, "node", 50)
+            },
         ]);
         let under_pod = |_: &Table, pid: i32| match pid {
             200 => Ok(true),
@@ -253,6 +280,7 @@ mod tests {
             [
                 row(100, "claude", 584, false, "/w/app"),
                 row(200, "claude", 463, true, ""),
+                row(800, "gemini", 250, false, ""),
                 row(300, "codex", 150, false, ""),
             ],
             "rows sorted by memory, nested agents folded in, unknown pod state counted as outside"
