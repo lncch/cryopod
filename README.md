@@ -206,36 +206,6 @@ writes nothing to it is not seen; the thaw then reopens the chat the pod started
 
 Details: [docs/live-tests.md](docs/live-tests.md).
 
-## Limits
-
-- Settings changed inside a session (`/model`, permission mode, `/add-dir`) are not restored
-  on thaw. Startup flags are.
-- Scheduled tasks Claude creates by itself are not detected, and freezing loses them.
-- Thawing restarts the agent, so MCP servers restart too.
-- Windows is not supported.
-- Two running pods of the same agent in the same folder (the same project for crush and
-  auggie) usually both refuse to freeze once each has a session. To keep both freezable,
-  freeze the first before the second starts its session, or close one. Starting a pod with a
-  session id does not help while another pod's newer session is in the folder. Claude, grok
-  and qwen are not affected (their session id is exact), nor is copilot. A running pod's session can change at any time (`/new`), so cryopod trusts only a
-  frozen pod's session when it decides whose a new session is.
-- A pod killed without cleanup (`kill -9`, a crash, a power cut) leaves its file, and if its
-  pid is later reused by another program, `cryopod list` still shows it and it keeps counting
-  as a pod in its folder, so freezes there refuse. cryopod cannot prove from the process list
-  that the pid is not a pod. Clear it with `cryopod forget <id>`: it removes the file only when
-  nothing answers on that pod's socket, and refuses a live pod.
-- cursor-agent: `/resume` inside the agent lists chats of every folder. If you pick a chat
-  from another folder, cryopod still sees the chat this folder started with, and a thaw
-  reopens that one. Resume another folder's chat from that folder instead.
-- Crush, auggie and openhands: once you press Enter on a line you typed into, even if that made
-  no session (a slash command, a cancelled prompt), a one-shot run of the same agent in that
-  folder afterwards (a script's `crush run`) can be taken as the pod's session while the pod
-  has none of its own.
-- **Not supported:** aider and continue (no resume by id), amp (threads live on Amp's
-  servers), kiro (store undocumented), and cline: its interactive mode usually runs the agent in
-  a shared background hub process, which keeps the session and its memory when the `cline`
-  window exits, so freezing would free little and a running turn would go on unseen.
-
 ## License
 
 MIT
