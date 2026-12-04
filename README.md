@@ -11,7 +11,7 @@
   <a href="https://github.com/lncch/cryopod/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/lncch/cryopod?color=0284c7"></a>
 </p>
 
-![cryopod demo](demo/demo.gif)
+![cryopod freezing a real Claude Code session and bringing it back in the same chat](demo/live.gif)
 
 An open Claude Code or Codex session holds 150 to 700 MB of memory, even when it sits idle.
 cryopod works like sleeping tabs in a browser. It stops an idle agent and frees its memory, and
