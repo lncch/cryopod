@@ -823,7 +823,11 @@ Five findings; the coordinator set the rule for each. Each fix has a test that f
    loop keeps the newest it acted on (`Loop::applied`). Older tick facts are dropped; an older
    check or freeze answers "newer facts came in meanwhile; try again" and does not freeze. New
    test hook `CRYOPOD_TEST_CONTROL_GATHER_DELAY` (delays only check and freeze gathers, like
-   `CRYOPOD_TEST_GATHER_DELAY`). Pod test `stale_freeze_facts_do_not_freeze`.
+   `CRYOPOD_TEST_GATHER_DELAY`). Pod test `stale_freeze_facts_do_not_freeze`. Later fix: that
+   refusal hit real freezes whenever a tick's gather finished first. Ticks now start no gather
+   while any gather (tick, check or freeze) is out, and the socket serves one request at a
+   time, so a check or freeze always acts on the newest facts. The seq check stays as a guard.
+   Pod test `a_tick_during_a_freeze_does_not_refuse_it` replaces the old one.
 5. **Child guard skipped the recorded id** (fixed). auggie and droid's "new forked child"
    refusal now leaves out the pod's own recorded session, as the older-session check does.
    Tests `r3_05_auggie_thawed_fork_finds_its_recorded_child`, `r3_05_droid_thawed_fork_finds_its_recorded_child`.
