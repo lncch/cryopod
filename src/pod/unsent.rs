@@ -355,6 +355,8 @@ impl Unsent {
                     self.unknown();
                 }
             }
+            // DSR replies with `?` (the color scheme, `CSI ? 997 ; 1 n`): no key sends them
+            b'n' if first == Some(b'?') => {}
             b'y' | b'I' | b'O' | b'R' | b't' | b'm' | b'c' => {}
             _ => self.unknown(),
         }
@@ -392,6 +394,8 @@ fn reply_len(b: &[u8]) -> Option<usize> {
             let reply = match rest[end] {
                 b'c' => matches!(p.first(), Some(b'?' | b'>')),
                 b'R' | b't' => numbers,
+                // DSR replies, like the color scheme report `CSI ? 997 ; 1 n` (VS Code)
+                b'n' => p.first() == Some(&b'?') && numbers,
                 b'y' => p.ends_with(b"$"),
                 b'u' => p.first() == Some(&b'?'),
                 // focus reports: the agent asked for them, like a reply
@@ -433,8 +437,13 @@ mod tests {
 
     const GHOSTTY: &[u8] = b"\x1b[I\x1bP>|ghostty 1.4.0\x1b\\\x1b[?5u\x1b[?62;22;52c\x1b[?2026;2$y\x1b_Gi=31;OK\x1b\\\x1b[6;41;17t\x1b[?1016;2$y\x1b[?62;22;52c";
 
+    /// VS Code 1.149 (xterm.js 6.1): its replies at start, then one focus-in, which also
+    /// reports the color scheme (`CSI ? 997 ; 1 n`, mode 2031).
+    const VSCODE: &[u8] = b"\x1b[I\x1bP>|xterm.js(6.1.0-beta.337)\x1b\\\x1b[?0u\x1b[?1;2c\x1b[?2026;2$y\x1b[6;14;7t\x1b[?1016;2$y\x1b[?1;2c\x1b[O\x1b[I\x1b[6;14;7t\x1b[?1;2c\x1b[?997;1n";
+
     fn cases() -> Vec<(Vec<u8>, bool)> {
         let ghostty_hi = [GHOSTTY, b"hi"].concat();
+        let vscode_hi = [VSCODE, b"hi"].concat();
         let raw: Vec<(&[u8], bool)> = vec![
             (b"abc", true),
             (b"abc\r", false),
@@ -479,6 +488,9 @@ mod tests {
             (b"\x1b[M a", true),
             (GHOSTTY, false),
             (&ghostty_hi, true),
+            (VSCODE, false),
+            (&vscode_hi, true),
+            (b"\x1b[?997;2n", false),
             (b"\x1b_Gi=31;OKhi", true),
             (b"\x1b_Gi=31;OK\rhi", true),
             (b"\x1b^pm\x1b\\\x1bXsos\x1b\\", false),
@@ -519,6 +531,7 @@ mod tests {
         .concat();
         let cases: Vec<(&[u8], bool, bool)> = vec![
             (GHOSTTY, false, false),
+            (VSCODE, false, false),
             (b"\x1b[I\x1b[O", false, false),
             (b"\x1b[<0;10;5M\x1b[<0;10;5m", false, false),
             (b"\x1b[M !!", false, false),
@@ -637,6 +650,7 @@ mod tests {
             ),
             (GHOSTTY, GHOSTTY, b""),
             (&[GHOSTTY, b"hi"].concat(), GHOSTTY, b"hi"),
+            (VSCODE, VSCODE, b""),
             (b"a\x1b[?1ub", b"\x1b[?1u", b"ab"),
             (b"\x1b[A\x1b[?1u", b"\x1b[?1u", b"\x1b[A"),
             (b"\x1b[<0;10;5M", b"", b"\x1b[<0;10;5M"),

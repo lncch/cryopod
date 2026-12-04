@@ -347,3 +347,19 @@ Not tested: terminal apps other than tmux in this round, auto-freeze, Linux.
   487 MB, a key thaw ran `opencode -m opencode/deepseek-v4.1-flash-free -s ses_dc16...` with
   `OPENCODE_DISABLE_AUTOUPDATE=1` in its env, no update dialog appeared, and asked for the code
   word it answered `otter`. PASS.
+
+## VS Code terminal (macOS, 2026-12-04)
+
+VS Code 1.149 (xterm.js 6.1), Claude Code 2.1.336, run by hand once in `~/acme-api`.
+
+- **Brew build v0.6.2:** after the terminal had focus once, `freeze <id>` refused with `skipped,
+  unsent typed text` while Claude's input box was empty. A `script -r` recording of the
+  terminal's input showed why: on every focus-in, xterm.js answers Claude's color-scheme query
+  with `ESC [ ? 997 ; 1 n`, and cryopod counted that unknown sequence as typing. So in VS Code a
+  pod could never freeze. FAIL.
+- **Release build of the fix (v0.6.3):** the same steps. `freeze <id> --min-idle 0s` freed
+  348 MB, the frozen screen drew correctly, a click into the terminal kept it frozen, Enter
+  thawed it with `claude --resume d98fca3c-...` (same session id), and asked for the word it
+  answered `walrus`. PASS.
+
+Not tested: Ghostty, auto-freeze in VS Code.
