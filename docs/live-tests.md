@@ -340,7 +340,10 @@ Not tested: terminal apps other than tmux in this round, auto-freeze, Linux.
   deleted this chat as it closed, so there is nothing to resume.`, the saved resume command was
   `gemini -m gemini-2.5-flash` (no `--resume`), and a key started a new Gemini chat; the pod kept
   running. PASS.
-- **opencode:** not re-run. The Mac's load average was over 200 (parallel builds), and
+- **opencode:** the first try ran while the Mac's load average was over 200 (parallel builds):
   `opencode session list` took 31 to 40 s, past cryopod's 30 s deadline, so the freeze refused
-  with `session id: not found`. That message now says the list timed out (commit 32ace91). The
-  thaw env is covered by the pod test `opencode_thaw_turns_off_its_update_dialog`.
+  with `session id: not found` (that message now says the list timed out, commit 32ace91).
+  Re-run later on the release build of 94dfdcc, with the list answering in 2 s: freeze freed
+  487 MB, a key thaw ran `opencode -m opencode/deepseek-v4.1-flash-free -s ses_dc16...` with
+  `OPENCODE_DISABLE_AUTOUPDATE=1` in its env, no update dialog appeared, and asked for the code
+  word it answered `otter`. PASS.
