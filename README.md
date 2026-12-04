@@ -122,31 +122,7 @@ Terminal.app or Ghostty, each check run once ([log](docs/live-tests.md)). Not te
 VS Code, kitty and WezTerm, and real agents on Linux (the test suites pass there). Reports
 welcome.
 
-How cryopod finds each agent's session id: [docs/sessions.md](docs/sessions.md).
-
-## Limits
-
-- Settings changed inside a session (`/model`, permission mode, `/add-dir`) are not restored
-  on thaw. Startup flags are.
-- Scheduled tasks Claude creates by itself are not detected, and freezing loses them.
-- Thawing restarts the agent, so MCP servers restart too.
-- Windows is not supported.
-- Two pods of the same agent in one folder usually both refuse to freeze, unless the agent's
-  session id is exact (Claude, Grok, Qwen, Copilot). This and other per-agent limits:
-  [docs/sessions.md](docs/sessions.md#agent-limits).
-- A pod killed without cleanup (`kill -9`, a crash) can leave its file behind, and `list` may
-  keep showing it. Clear it with `cryopod forget <id>`, which refuses a live pod.
-- If an agent fails within 10 s of a thaw (its chat is gone, or a new version changed its
-  resume flag), the pod stays frozen with the agent's message on screen; a key tries again.
-  This also catches an agent you quit with an error code right after thawing it: press `q`.
-- The key you press to thaw can be lost when the agent starts slowly (Hermes takes about
-  10 s). The thaw itself works; press the key again.
-- In zsh and bash, a function named like an agent (`goose() { ... }`) must come before the
-  cryopod lines in your shell file, or be written `function goose { ... }`.
-- **Not supported:** aider and continue (no resume by id), amp (threads live on Amp's
-  servers), kiro (store undocumented), and cline: its interactive mode usually runs the agent in
-  a shared background hub process, which keeps the session and its memory when the `cline`
-  window exits, so freezing would free little and a running turn would go on unseen.
+How cryopod finds each agent's session id, and its known limits: [docs/sessions.md](docs/sessions.md).
 
 ## License
 

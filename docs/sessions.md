@@ -1,4 +1,4 @@
-# How cryopod finds each session
+# How cryopod finds each session, and its limits
 
 A frozen agent comes back with `--resume <id>` (or the agent's own flag), so cryopod must know
 the session id of every pod. A wrong id would thaw you into the wrong chat, so when two
@@ -80,3 +80,24 @@ chat the pod started with.
 - With auto-freeze on for an agent whose busy state cryopod cannot read (all but claude, kimi
   and openhands), "idle" means no key and no output for that long. An open permission prompt
   looks idle, so the pod can freeze with the prompt open.
+
+## General limits
+
+- Settings changed inside a session (`/model`, permission mode, `/add-dir`) are not restored
+  on thaw. Startup flags are.
+- Scheduled tasks Claude creates by itself are not detected, and freezing loses them.
+- Thawing restarts the agent, so MCP servers restart too.
+- Windows is not supported.
+- A pod killed without cleanup (`kill -9`, a crash) can leave its file behind, and `list` may
+  keep showing it. Clear it with `cryopod forget <id>`, which refuses a live pod.
+- If an agent fails within 10 s of a thaw (its chat is gone, or a new version changed its
+  resume flag), the pod stays frozen with the agent's message on screen; a key tries again.
+  This also catches an agent you quit with an error code right after thawing it: press `q`.
+- The key you press to thaw can be lost when the agent starts slowly (Hermes takes about
+  10 s). The thaw itself works; press the key again.
+- In zsh and bash, a function named like an agent (`goose() { ... }`) must come before the
+  cryopod lines in your shell file, or be written `function goose { ... }`.
+- **Not supported:** aider and continue (no resume by id), amp (threads live on Amp's
+  servers), kiro (store undocumented), and cline: its interactive mode usually runs the agent in
+  a shared background hub process, which keeps the session and its memory when the `cline`
+  window exits, so freezing would free little and a running turn would go on unseen.
