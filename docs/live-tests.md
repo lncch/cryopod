@@ -363,3 +363,19 @@ VS Code 1.149 (xterm.js 6.1), Claude Code 2.1.336, run by hand once in `~/acme-a
   answered `walrus`. PASS.
 
 Not tested: Ghostty, auto-freeze in VS Code.
+
+## herdr under Ghostty (macOS, 2026-12-08)
+
+herdr 0.9.5 (libghostty) inside Ghostty, Claude Code 2.1.339 with `"tui": "fullscreen"`, which
+turns on the Kitty keyboard protocol (`CSI > 5 u`).
+
+- **Brew build v0.6.3:** five real sessions with empty input boxes (checked with
+  `herdr pane read`) refused with `skipped, unsent typed text`. A `script -r` recording through
+  herdr showed Esc arrives as `ESC [ 27 u` and Shift+Tab as `ESC [ 9 ; 2 u`. cryopod counted the
+  Kitty Esc as typing, so after one Esc a pod stayed awake until the next sent prompt. FAIL.
+- **Release build of the fix:** a pod in herdr got a prompt, then Esc, Ctrl+O, Ctrl+O, Esc. It
+  was not flagged, `freeze <id> --min-idle 5s` freed 523 MB, a key thawed it, and asked for the
+  code word it answered `walrus`. PASS. (In the home folder Claude asks about folder trust on
+  every resume; that prompt is Claude's, not cryopod's.)
+
+Not tested: Shift+Tab is still counted as typing (on purpose, like the legacy `CSI Z`).

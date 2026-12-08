@@ -345,8 +345,14 @@ impl Unsent {
             b'u' => match p {
                 b"13" | b"13;1" => self.enter_key(),
                 b"99;5" => self.reset(),
+                // Kitty Esc (Claude Code turns the protocol on): a key that types nothing, like
+                // a bare ESC
+                b"27" | b"27;1" => self.key(),
                 _ if first == Some(b'?') => {}
-                _ => self.unknown(),
+                _ => match kitty_ctrl(p) {
+                    Some(byte) => self.ground(byte),
+                    None => self.unknown(),
+                },
             },
             b'~' => {
                 if p == b"27;1;13" {
@@ -420,6 +426,17 @@ fn reply_len(b: &[u8]) -> Option<usize> {
     }
 }
 
+/// The control byte a Kitty Ctrl+letter (`CSI code ; 5 u`) stands for, so it is judged like the
+/// legacy key. Ctrl+J and Ctrl+M are left out: legacy reads them as a newline and an Enter.
+fn kitty_ctrl(p: &[u8]) -> Option<u8> {
+    let code: u8 = std::str::from_utf8(p.strip_suffix(b";5")?)
+        .ok()?
+        .parse()
+        .ok()?;
+    let byte = code & 0x1f;
+    (code.is_ascii_lowercase() && !matches!(byte, b'\n' | b'\r')).then_some(byte)
+}
+
 /// Whether a line's known bytes start like `/loop` or `/schedule`: the first word is at least
 /// `/lo` or `/sc` and fits one of them (`/lo` Tab-completed) or extends it (`/loop5m`).
 fn looks_like_schedule(line: &[u8]) -> bool {
@@ -440,6 +457,9 @@ mod tests {
     /// VS Code 1.149 (xterm.js 6.1): its replies at start, then one focus-in, which also
     /// reports the color scheme (`CSI ? 997 ; 1 n`, mode 2031).
     const VSCODE: &[u8] = b"\x1b[I\x1bP>|xterm.js(6.1.0-beta.337)\x1b\\\x1b[?0u\x1b[?1;2c\x1b[?2026;2$y\x1b[6;14;7t\x1b[?1016;2$y\x1b[?1;2c\x1b[O\x1b[I\x1b[6;14;7t\x1b[?1;2c\x1b[?997;1n";
+
+    /// herdr 0.9.5 (libghostty, under Ghostty): its replies at Claude Code's start, recorded.
+    const HERDR: &[u8] = b"\x1bP>|libghostty\x1b\\\x1b[?0u\x1b[?62;22c\x1b[?2026;2$y\x1b_Gi=31;OK\x1b\\\x1b[?1016;2$y\x1b[?62;22c";
 
     fn cases() -> Vec<(Vec<u8>, bool)> {
         let ghostty_hi = [GHOSTTY, b"hi"].concat();
@@ -504,6 +524,23 @@ mod tests {
             (b"abc\x01\x7f\x7f\x7f", true),
             (b"abc\x02\x7f\x7f\x7f", true),
             (b"abc\x17", true),
+            // herdr 0.9.5 (libghostty) with Claude Code's Kitty flags on: replies, then Esc
+            (HERDR, false),
+            (b"\x1b[27u", false),
+            (b"\x1b[27;1u", false),
+            (b"abc\x1b[27u", true),
+            // Kitty Ctrl+letter is judged like the control byte it stands for
+            (b"\x1b[111;5u", false),
+            (b"\x1b[108;5u", false),
+            (b"\x1b[116;5u", true),
+            (b"abc\x1b[97;5u\x7f\x7f\x7f", true),
+            (b"ab\x1b[117;5u", false),
+            // Ctrl+M and Ctrl+J are not read as Enter or a newline: unknown, pending
+            (b"\x1b[109;5u", true),
+            (b"\x1b[106;5u", true),
+            // Shift+Tab stays unknown, like the legacy `CSI Z`
+            (b"\x1b[9;2u", true),
+            (b"\x1b[Z", true),
         ];
         raw.into_iter().map(|(b, w)| (b.to_vec(), w)).collect()
     }
@@ -558,6 +595,10 @@ mod tests {
             (b"\x1b[13u", true, false),
             (b"\x1b[13;1u", true, false),
             (b"\x1b[27;1;13~", true, false),
+            (HERDR, false, false),
+            // Kitty Esc is a key, never a send
+            (b"\x1b[27u", true, false),
+            (b"\x1b[111;5u", true, false),
         ];
         for (input, keyed, gate) in cases {
             let mut u = Unsent::new();
