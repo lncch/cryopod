@@ -10,7 +10,7 @@
   <a href="https://github.com/lncch/cryopod/actions/workflows/test.yml"><img alt="tests" src="https://github.com/lncch/cryopod/actions/workflows/test.yml/badge.svg"></a>
   <a href="https://github.com/lncch/cryopod/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/lncch/cryopod?color=0284c7"></a>
   <a href="https://github.com/lncch/cryopod/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/lncch/cryopod/total?color=475569"></a>
-  <img alt="macOS and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-475569">
+  <img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-475569">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-475569"></a>
 </p>
 
@@ -21,7 +21,7 @@ cryopod works like sleeping tabs in a browser. It stops an idle agent and frees 
 the tab stays open. Press any key and the agent comes back in the same chat. Nothing is
 deleted, because every agent already saves its chat to disk.
 
-It works with 16 coding agents ([list](#supported-agents)) on macOS and Linux. Each pod uses
+It works with 16 coding agents ([list](#supported-agents)) on macOS and Linux, with a Windows preview. Each pod uses
 about 2.4 MB.
 
 ## Install
@@ -42,6 +42,11 @@ Already have an alias like `alias claude='claude --model opus'`? Change it to
 No brew? Use `curl -fsSL https://raw.githubusercontent.com/lncch/cryopod/main/install.sh | sh`,
 or a binary from [Releases](https://github.com/lncch/cryopod/releases) (macOS needs
 `xattr -d com.apple.quarantine ./cryopod` for a browser download).
+
+**Windows (preview).** Download `cryopod_<version>_windows_amd64.zip` from
+[Releases](https://github.com/lncch/cryopod/releases), put `cryopod.exe` in a folder on your PATH,
+and start agents with `cryopod run claude`. Freeze, thaw and `list` work; `setup` and herdr/tmux
+adopt do not yet. Tested with Claude Code in Windows Terminal on Windows 11.
 
 ## Use
 
