@@ -6,7 +6,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde_json::json;
+#[cfg(unix)]
+use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
@@ -15,7 +17,9 @@ use super::codex::Codex;
 use super::gemini::Gemini;
 use super::opencode::OpenCode;
 use super::*;
-use crate::testutil::{env_lock, write_exe, TempDir};
+#[cfg(unix)]
+use crate::testutil::write_exe;
+use crate::testutil::{env_lock, TempDir};
 
 mod wave1;
 mod wave2;
@@ -477,21 +481,25 @@ fn recorded_pod_refuses_another_fresh_session() {
         "gemini"
     );
 
-    let (o, dir) = fake_opencode(&[
-        json!({"id": "ses_a", "created": ms - 999_999, "updated": ms}),
-        json!({"id": "ses_b", "created": ms + 500, "updated": ms + 900}),
-    ]);
-    let p = PodView {
-        rivals: Vec::new(),
-        unknown_resume: false,
-        cwd: dir.path().to_str().unwrap().to_owned(),
-        recorded: Some("ses_a".to_owned()),
-        ..pod(None)
-    };
-    assert!(
-        matches!(o.find(&p), Err(FindError::Ambiguous(_))),
-        "opencode"
-    );
+    // The opencode part runs a fake shell script, so it is Unix only.
+    #[cfg(unix)]
+    {
+        let (o, dir) = fake_opencode(&[
+            json!({"id": "ses_a", "created": ms - 999_999, "updated": ms}),
+            json!({"id": "ses_b", "created": ms + 500, "updated": ms + 900}),
+        ]);
+        let p = PodView {
+            rivals: Vec::new(),
+            unknown_resume: false,
+            cwd: dir.path().to_str().unwrap().to_owned(),
+            recorded: Some("ses_a".to_owned()),
+            ..pod(None)
+        };
+        assert!(
+            matches!(o.find(&p), Err(FindError::Ambiguous(_))),
+            "opencode"
+        );
+    }
 }
 
 #[test]
@@ -566,6 +574,7 @@ fn codex_title_is_cut_to_60_characters() {
 }
 
 #[test]
+#[cfg(unix)]
 fn codex_opens_a_folder_named_with_uri_characters() {
     let ms = now_ms();
     let root = TempDir::new();
@@ -789,6 +798,7 @@ fn gemini_skips_subagent_chats_bad_times_and_reads_whole_json_files() {
 // ---- opencode ----
 
 /// A fake `opencode` that prints `rows`; the folder is also the rows' directory when a row has none.
+#[cfg(unix)]
 fn fake_opencode(rows: &[Value]) -> (OpenCode, TempDir) {
     let dir = TempDir::new();
     let d = dir.path().to_str().unwrap();
@@ -817,6 +827,7 @@ fn fake_opencode(rows: &[Value]) -> (OpenCode, TempDir) {
     (a, dir)
 }
 
+#[cfg(unix)]
 fn oc_pod(dir: &TempDir) -> PodView {
     PodView {
         rivals: Vec::new(),
@@ -827,6 +838,7 @@ fn oc_pod(dir: &TempDir) -> PodView {
 }
 
 #[test]
+#[cfg(unix)]
 fn opencode_uses_session_list() {
     let _env = env_lock();
     let ms = now_ms();
@@ -840,6 +852,7 @@ fn opencode_uses_session_list() {
 }
 
 #[test]
+#[cfg(unix)]
 fn opencode_filters_folder_and_age() {
     let _env = env_lock();
     let ms = now_ms();
@@ -859,6 +872,7 @@ fn opencode_filters_folder_and_age() {
 }
 
 #[test]
+#[cfg(unix)]
 fn opencode_ignores_old_session_in_same_folder() {
     let _env = env_lock();
     let ms = now_ms();
@@ -875,6 +889,7 @@ fn opencode_ignores_old_session_in_same_folder() {
 }
 
 #[test]
+#[cfg(unix)]
 fn opencode_ambiguous_and_missing_binary() {
     let _env = env_lock();
     let ms = now_ms();
@@ -892,6 +907,7 @@ fn opencode_ambiguous_and_missing_binary() {
 }
 
 #[test]
+#[cfg(unix)]
 fn opencode_project_argument_names_the_folder_and_the_env_overrides_the_binary() {
     let _env = env_lock();
     let ms = now_ms();
@@ -933,6 +949,7 @@ fn opencode_project_argument_names_the_folder_and_the_env_overrides_the_binary()
 }
 
 #[test]
+#[cfg(unix)]
 fn opencode_output_times_out_and_kills() {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", "sleep 30"]);
@@ -958,6 +975,7 @@ fn opencode_output_times_out_and_kills() {
 /// Live test 2026-12-04: on a loaded Mac `opencode session list` took 31 to 40 s, past the
 /// 30 s deadline, and the freeze said "session id: not found". It now says what happened.
 #[test]
+#[cfg(unix)]
 fn opencode_slow_session_list_says_it_timed_out() {
     let _env = env_lock();
     let dir = TempDir::new();
@@ -972,6 +990,7 @@ fn opencode_slow_session_list_says_it_timed_out() {
     }
 }
 
+#[cfg(unix)]
 use std::process::Command;
 
 // ---- shared ----
@@ -1501,6 +1520,7 @@ fn gemini_null_fields_read_as_zero_values() {
 }
 
 #[test]
+#[cfg(unix)]
 fn opencode_null_fields_read_as_zero_values() {
     let _env = env_lock();
     let ms = now_ms();
@@ -1522,6 +1542,7 @@ fn opencode_null_fields_read_as_zero_values() {
 }
 
 #[test]
+#[cfg(unix)]
 fn opencode_that_closes_stdout_but_never_exits_is_killed_at_the_deadline() {
     let _env = env_lock();
     let dir = TempDir::new();

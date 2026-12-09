@@ -3,10 +3,19 @@
 mod argv;
 
 use std::collections::{HashMap, HashSet};
+#[cfg(windows)]
+use std::io;
+#[cfg(unix)]
 use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::SystemTime;
+
+#[cfg(windows)]
+use crate::sys;
 
 /// One row of the process table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +50,34 @@ pub(crate) fn snapshot_for_pod(names: &[&str]) -> io::Result<Table> {
 /// Rows a machine usually has fewer of, so the table rarely grows while it fills.
 const TABLE_CAPACITY: usize = 1024;
 
+/// Reads the Toolhelp snapshot; only rows whose comm passes `keep` get their command line.
+#[cfg(windows)]
+fn snapshot_where(keep: &dyn Fn(&str) -> bool) -> io::Result<Table> {
+    let mut rows = HashMap::with_capacity(TABLE_CAPACITY);
+    for r in sys::process_rows()? {
+        let kept = keep(&r.exe);
+        let args = if kept {
+            sys::command_line(r.pid).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let comm = if kept { r.exe } else { String::new() };
+        let p = Proc {
+            pid: r.pid,
+            ppid: r.ppid,
+            uid: 0,
+            rss_kb: r.rss_kb,
+            elapsed: r.elapsed,
+            comm,
+            args,
+        };
+        rows.insert(p.pid, p);
+    }
+    Ok(Table(rows))
+}
+
 /// Reads `ps` line by line from its pipe; only rows whose comm passes `keep` copy their text.
+#[cfg(unix)]
 fn snapshot_where(keep: &dyn Fn(&str) -> bool) -> io::Result<Table> {
     let mut child = Command::new("ps")
         .args(["-axo", "pid=,ppid=,uid=,rss=,etime=,args="])
@@ -78,6 +114,10 @@ fn snapshot_where(keep: &dyn Fn(&str) -> bool) -> io::Result<Table> {
 }
 
 /// The exact argv of `pid`.
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "only adopt, which is Unix-only, asks")
+)]
 pub(crate) fn argv(pid: i32) -> io::Result<Vec<String>> {
     argv::read_argv(pid)
 }
@@ -88,8 +128,21 @@ pub(crate) fn exec_path(pid: i32) -> io::Result<PathBuf> {
     argv::read_exec_path(pid)
 }
 
+/// Windows: every process counts. The pod's agent is on its own pseudoconsole, and no cheap
+/// test tells which processes are attached to it, so this answers "yes" for all of them.
+#[cfg(windows)]
+#[expect(
+    dead_code,
+    clippy::unnecessary_wraps,
+    reason = "only adopt, which is Unix-only, asks; same signature as the Unix version"
+)]
+pub(crate) fn foreground(_pid: i32) -> io::Result<bool> {
+    Ok(true)
+}
+
 /// Whether `pid` belongs to its terminal's foreground process group (`ps` pgid = tpgid).
 /// A process with no terminal shows tpgid 0 or -1, so it is never the foreground.
+#[cfg(unix)]
 pub(crate) fn foreground(pid: i32) -> io::Result<bool> {
     let out = Command::new("ps")
         .args(["-o", "pgid=,tpgid=", "-p", &pid.to_string()])
@@ -105,6 +158,7 @@ pub(crate) fn foreground(pid: i32) -> io::Result<bool> {
 }
 
 /// Now minus the process's elapsed time; `None` if `pid` is unknown.
+#[cfg(unix)]
 pub(crate) fn start_time(table: &Table, pid: i32) -> Option<SystemTime> {
     SystemTime::now().checked_sub(table.get(pid)?.elapsed)
 }
@@ -126,7 +180,7 @@ impl Table {
     }
 
     /// Renames a row (tests: macOS `ps` shows argv[0], Linux the file name).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_comm(&mut self, pid: i32, comm: &str) {
         if let Some(p) = self.0.get_mut(&pid) {
             comm.clone_into(&mut p.comm);
@@ -178,6 +232,21 @@ impl Table {
         })
     }
 
+    /// The agent process for a pod child: the child itself, or, when the child is a launcher
+    /// (Windows starts `cmd.exe /c claude.cmd`), its first direct child with an agent name.
+    pub(crate) fn agent_root(&self, pid: i32, names: &[&str]) -> i32 {
+        let is_agent = |p: &Proc| names.contains(&p.comm.as_str());
+        if self.get(pid).is_some_and(is_agent) {
+            return pid;
+        }
+        self.0
+            .values()
+            .filter(|p| p.ppid == pid && is_agent(p))
+            .map(|p| p.pid)
+            .min()
+            .unwrap_or(pid)
+    }
+
     /// Descendants of `pid` whose comm is an agent name (subagents).
     pub(crate) fn agent_children(&self, pid: i32, names: &[&str]) -> Vec<i32> {
         self.matching(pid, |p| names.contains(&p.comm.as_str()))
@@ -193,11 +262,15 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::testutil::{copy_exe, Group, TempDir};
     use std::collections::HashSet;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
     use std::process::Command;
+    #[cfg(unix)]
     use std::thread::sleep;
     use std::time::Duration;
 
@@ -205,6 +278,7 @@ mod tests {
         i32::try_from(std::process::id()).unwrap()
     }
 
+    #[cfg(unix)]
     fn parent() -> i32 {
         i32::try_from(std::os::unix::process::parent_id()).unwrap()
     }
@@ -235,6 +309,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn snapshot_finds_self() {
         let tb = snapshot().unwrap();
         let p = tb.get(me()).expect("self missing");
@@ -244,6 +319,7 @@ mod tests {
     /// A process that runs its terminal's foreground group is the foreground program; one in a
     /// group of its own (backgrounded, or with no terminal) is not.
     #[test]
+    #[cfg(unix)]
     fn foreground_tells_the_terminal_owner_from_a_background_process() {
         let (_master, slave) = crate::sys::openpty(&crate::sys::Winsize {
             rows: 24,
@@ -268,6 +344,7 @@ mod tests {
     /// The pod's table keeps every row's numbers (tree, memory, ancestors) but text only for
     /// shells and agents, and answers the pod's checks like the full table.
     #[test]
+    #[cfg(unix)]
     fn snapshot_for_pod_keeps_numbers_and_only_shell_and_agent_text() {
         let c = Group::start(Command::new("sh").args(["-c", "sleep 30; :"]));
         sleep(Duration::from_millis(1200));
@@ -290,6 +367,7 @@ mod tests {
 
     // The trailing "; :" stops sh from exec-ing sleep, so sh stays the child.
     #[test]
+    #[cfg(unix)]
     fn descendants_and_busy_shells() {
         let c = Group::start(Command::new("sh").args(["-c", "sleep 30; :"]));
         sleep(Duration::from_millis(1200)); // ps elapsed time has 1 s resolution
@@ -314,6 +392,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn argv_keeps_spaces() {
         let c = Group::start(Command::new("sh").args(["-c", "sleep 30; :", "two words", "third"]));
         sleep(Duration::from_millis(200));
@@ -341,12 +420,40 @@ mod tests {
     #[test]
     fn helper_sleep() {
         if std::env::var("CRYOPOD_HELPER_SLEEP").is_ok_and(|v| v == "1") {
-            sleep(Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(30));
             std::process::exit(0);
         }
     }
 
     #[test]
+    fn agent_root_skips_a_launcher() {
+        let row = |pid, ppid, comm: &str| Proc {
+            pid,
+            ppid,
+            uid: 0,
+            rss_kb: 0,
+            elapsed: Duration::ZERO,
+            comm: comm.into(),
+            args: String::new(),
+        };
+        // Windows: pod child cmd (10) -> claude (11) -> subagent claude (12).
+        let win = Table::from_procs([row(10, 1, ""), row(11, 10, "claude"), row(12, 11, "claude")]);
+        assert_eq!(win.agent_root(10, &["claude"]), 11);
+        assert_eq!(
+            win.agent_children(win.agent_root(10, &["claude"]), &["claude"]),
+            vec![12]
+        );
+        // Unix: the pod child is the agent; its claude child is a subagent.
+        let unix = Table::from_procs([row(10, 1, "claude"), row(11, 10, "claude")]);
+        assert_eq!(unix.agent_root(10, &["claude"]), 10);
+        assert_eq!(unix.agent_children(10, &["claude"]), vec![11]);
+        // A launcher with no agent under it stays the root.
+        let none = Table::from_procs([row(10, 1, ""), row(11, 10, "ping")]);
+        assert_eq!(none.agent_root(10, &["claude"]), 10);
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn agent_children() {
         // A process named "claude" that only sleeps. A symlink to /bin/sleep does not work
         // everywhere (multicall coreutils exit when called as "claude"); a copy of this test
@@ -369,6 +476,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn snapshot_uid() {
         // A file we create is owned by our uid.
         let dir = TempDir::new();
@@ -377,6 +485,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn start_time_is_now_minus_elapsed() {
         let tb = snapshot().unwrap();
         let t = start_time(&tb, me()).expect("self has a start time");

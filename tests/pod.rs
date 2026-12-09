@@ -1,4 +1,6 @@
 //! Black-box tests of `version` and `run` (pass-through and the pod) against the e2e fake agent.
+//! Unix only: they need a PTY, `nix`, and Go to build the fake agent.
+#![cfg(unix)]
 
 use std::fs::{self, File};
 use std::io::{Read, Write};

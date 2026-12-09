@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -11,9 +12,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use nix::sys::signal::{killpg, Signal};
+#[cfg(unix)]
 use nix::unistd::Pid;
 
+#[cfg(unix)]
 use crate::sys;
 
 /// How a flag takes its value, read from the help text.
@@ -402,11 +406,26 @@ fn key_text(bin: &Path, sub: &[&str]) -> String {
     match fs::metadata(bin) {
         Ok(m) => {
             let real = fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());
-            let ns = i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec());
+            let ns = mtime_ns(&m);
             format!("{}|{ns}|{}|{sub}", real.display(), m.len())
         }
         Err(_) => format!("{}{sub}", bin.display()),
     }
+}
+
+/// Modification time in ns since the epoch (Go's `ModTime().UnixNano()`).
+#[cfg(unix)]
+fn mtime_ns(m: &fs::Metadata) -> i128 {
+    i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec())
+}
+
+/// Windows: the same clock, read from the file system's last-write time.
+#[cfg(windows)]
+fn mtime_ns(m: &fs::Metadata) -> i128 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(0))
 }
 
 /// The first 16 hex digits of the SHA-1 of `key`.
@@ -418,6 +437,7 @@ fn cache_key(key: &str) -> String {
 
 /// The combined stdout and stderr of `bin [sub...] --help`; `None` if it did not start, did
 /// not end within `timeout` (30 s in use) or kept its output open. A non-zero exit still prints help, so it counts.
+#[cfg(unix)]
 fn run_help(bin: &Path, sub: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     let (mut reader, writer) = io::pipe().ok()?;
     let mut cmd = Command::new(bin);
@@ -456,6 +476,41 @@ fn run_help(bin: &Path, sub: &[&str], timeout: Duration) -> Option<Vec<u8>> {
         let _ = killpg(group, Signal::SIGKILL);
     }
     out
+}
+
+/// Windows: the same run with no process group to end. A timeout ends the process itself; a
+/// grandchild that keeps the pipe open is left to end with the pod.
+#[cfg(windows)]
+fn run_help(bin: &Path, sub: &[&str], timeout: Duration) -> Option<Vec<u8>> {
+    let (mut reader, writer) = io::pipe().ok()?;
+    let mut cmd = Command::new(bin);
+    cmd.args(sub)
+        .arg("--help")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone().ok()?)
+        .stderr(writer);
+    let mut child = cmd.spawn().ok()?;
+    drop(cmd); // closes our copies of the write end, so the reader sees the end
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = reader.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    rx.recv_timeout(Duration::from_secs(1)).ok()
 }
 
 // The cache file is `{"flags":{"-r":"optional",...},"cmds":["a","b"]}` with sorted keys, as Go's
@@ -654,8 +709,10 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::testutil::{write_exe, TempDir};
     use std::collections::{HashMap, HashSet};
+    #[cfg(unix)]
     use std::fs;
 
     const CLAUDE_HELP: &str = "Usage: claude [options] [command] [prompt]
@@ -885,6 +942,7 @@ Options:
     }
 
     #[test]
+    #[cfg(unix)]
     fn load_caches() {
         let dir = TempDir::new();
         let count = dir.path().join("count");
@@ -907,6 +965,7 @@ Options:
     /// on the user's terminal would be stopped (SIGTTIN/SIGTTOU) by any `/dev/tty` access and
     /// stall every pod start for the full timeout.
     #[test]
+    #[cfg(unix)]
     fn help_runs_in_its_own_session() {
         let dir = TempDir::new();
         let bin = dir.path().join("sid");
@@ -923,6 +982,7 @@ Options:
     /// grandchild's pid; such a run has nothing to check, so it is tried again (at most 3
     /// times). Every run that wrote a pid gets the full check.
     #[test]
+    #[cfg(unix)]
     fn help_timeout_kills_the_grandchild_holding_stdout() {
         use nix::sys::signal::kill;
         use nix::unistd::Pid;

@@ -1,18 +1,25 @@
 //! The pure parsers behind `procs`: `ps` lines, `ps` elapsed time and `kern.procargs2`, plus
 //! the per-OS readers that feed them.
 
+#[cfg(any(unix, test))]
 use std::ffi::OsStr;
 use std::io;
-use std::path::{Path, PathBuf};
+#[cfg(any(unix, test))]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(any(unix, test))]
 use std::time::Duration;
 
+#[cfg(any(unix, test))]
 use super::Proc;
 
 /// More days than any process has run. Linux procps prints a wrapped negative number here
 /// (`441077234-00:18:40`) for a process whose start is a tick ahead of its clock read.
+#[cfg(any(unix, test))]
 const WRAPPED_DAYS: u64 = 100 * 365;
 
 /// Reads `ps` etime: `[[dd-]hh:]mm:ss`. A wrapped value means the process just started.
+#[cfg(any(unix, test))]
 pub(super) fn parse_etime(s: &str) -> Option<Duration> {
     let (days, rest) = match s.split_once('-') {
         Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
@@ -33,6 +40,7 @@ pub(super) fn parse_etime(s: &str) -> Option<Duration> {
 /// Reads one line of `ps -axo pid=,ppid=,uid=,rss=,etime=,args=`; `None` if it is short or a
 /// number does not parse. `args` is the rest of the line, spaces kept. `comm` and `args` are
 /// copied only when `keep(comm)`; otherwise they stay empty (no allocation).
+#[cfg(any(unix, test))]
 pub(super) fn parse_ps_line(line: &str, keep: &dyn Fn(&str) -> bool) -> Option<Proc> {
     let mut rest = line.trim();
     let mut head = [""; 5];
@@ -127,6 +135,24 @@ pub(super) fn read_argv(pid: i32) -> io::Result<Vec<String>> {
 pub(super) fn read_exec_path(pid: i32) -> io::Result<PathBuf> {
     let p = std::fs::read_link(format!("/proc/{pid}/exe"))?;
     Ok(PathBuf::from(trim_deleted(&p.to_string_lossy())))
+}
+
+/// The exact argv of `pid`: its command line, split the way Windows splits one.
+#[cfg(windows)]
+#[expect(
+    dead_code,
+    reason = "only procs::argv reads it, and adopt, which asks, is Unix-only"
+)]
+pub(super) fn read_argv(pid: i32) -> io::Result<Vec<String>> {
+    Ok(crate::sys::split_command_line(&crate::sys::command_line(
+        pid,
+    )?))
+}
+
+/// The file `pid` was started from.
+#[cfg(windows)]
+pub(super) fn read_exec_path(pid: i32) -> io::Result<PathBuf> {
+    crate::sys::image_path(pid)
 }
 
 #[cfg(test)]

@@ -2,12 +2,18 @@
 //! the text helpers it needs.
 
 use std::fs::File;
-use std::io::{self, ErrorKind, Write};
+#[cfg(unix)]
+use std::io::ErrorKind;
+use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
+#[cfg(unix)]
 use nix::poll::PollFlags;
 use time::{OffsetDateTime, UtcOffset};
 
@@ -30,8 +36,15 @@ pub(super) struct Screen(Mutex<(Option<u64>, Option<File>)>);
 impl Screen {
     pub(super) fn new() -> Screen {
         // An unbuffered handle on fd 1: std's stdout is line-buffered.
+        #[cfg(unix)]
         let out = io::stdout()
             .as_fd()
+            .try_clone_to_owned()
+            .ok()
+            .map(File::from);
+        #[cfg(windows)]
+        let out = io::stdout()
+            .as_handle()
             .try_clone_to_owned()
             .ok()
             .map(File::from);
@@ -72,6 +85,7 @@ impl Screen {
 }
 
 /// `write_all` that waits when the terminal was made non-blocking, so no output is dropped.
+#[cfg(unix)]
 fn write_all_waiting<W: Write + AsFd>(out: &mut W, mut b: &[u8]) -> io::Result<()> {
     while !b.is_empty() {
         match out.write(b) {
@@ -85,6 +99,12 @@ fn write_all_waiting<W: Write + AsFd>(out: &mut W, mut b: &[u8]) -> io::Result<(
         }
     }
     Ok(())
+}
+
+/// Console output is blocking, so a plain `write_all` keeps every byte.
+#[cfg(windows)]
+fn write_all_waiting<W: Write>(out: &mut W, b: &[u8]) -> io::Result<()> {
+    out.write_all(b)
 }
 
 /// Whether the pod turned focus reporting on and has not turned it off: the panic hook must
@@ -199,6 +219,7 @@ mod tests {
     }
 
     /// A non-blocking writer whose buffer fills must wait for room, not drop output.
+    #[cfg(unix)]
     #[test]
     fn write_all_waiting_keeps_every_byte_on_a_full_non_blocking_fd() {
         use std::io::Read;

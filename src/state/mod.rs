@@ -10,17 +10,16 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nix::errno::Errno;
-use nix::sys::signal::kill;
-use nix::unistd::Pid;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
 
+use crate::sys;
 pub(crate) use control::{Reply, Request, Server};
 
 /// One pod's file. Field names and order are v0.2.1's; unknown fields are ignored on read.
@@ -88,6 +87,8 @@ fn empty_as_null<S: Serializer>(v: &[String], s: S) -> Result<S::Ok, S::Error> {
 type Getenv<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
 /// `$CRYOPOD_STATE`, else `$XDG_STATE_HOME/cryopod`, else `$HOME/.local/state/cryopod`.
+/// Windows: `%LOCALAPPDATA%\cryopod`.
+#[cfg(unix)]
 fn state_dir_with(getenv: Getenv<'_>) -> PathBuf {
     if let Some(d) = getenv("CRYOPOD_STATE").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
@@ -96,6 +97,24 @@ fn state_dir_with(getenv: Getenv<'_>) -> PathBuf {
         return PathBuf::from(d).join("cryopod");
     }
     PathBuf::from(getenv("HOME").unwrap_or_default()).join(".local/state/cryopod")
+}
+
+#[cfg(windows)]
+fn state_dir_with(getenv: Getenv<'_>) -> PathBuf {
+    if let Some(d) = getenv("CRYOPOD_STATE").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    PathBuf::from(getenv("LOCALAPPDATA").unwrap_or_default()).join("cryopod")
+}
+
+/// Creates `dir` and its parents for the state files: private to the user on Unix. Windows
+/// keeps the user's profile private already.
+fn make_dir(dir: &Path) -> io::Result<()> {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    b.mode(0o700);
+    b.create(dir)
 }
 
 pub(crate) fn state_dir() -> PathBuf {
@@ -112,6 +131,10 @@ pub(crate) fn pods_dir() -> PathBuf {
 #[derive(Clone, Debug)]
 pub(crate) struct Store {
     state: PathBuf,
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "only the Unix socket fallback reads it")
+    )]
     tmp: PathBuf,
     /// Bounds reading a request only; handlers may run longer.
     pub(crate) read_deadline: Duration,
@@ -126,11 +149,17 @@ impl Store {
         }
     }
 
+    #[cfg(unix)]
     fn from_env() -> Store {
         let tmp = env::var_os("TMPDIR")
             .filter(|d| !d.is_empty())
             .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
         Store::new(state_dir(), tmp)
+    }
+
+    #[cfg(windows)]
+    fn from_env() -> Store {
+        Store::new(state_dir(), env::temp_dir())
     }
 
     pub(crate) fn pods_dir(&self) -> PathBuf {
@@ -142,6 +171,8 @@ impl Store {
     }
 
     /// macOS `sun_path` holds 104 bytes, so long state paths use a short dir in the temp dir.
+    /// Windows keeps the socket next to the pod file.
+    #[cfg(unix)]
     pub(crate) fn socket_path(&self, id: i32) -> PathBuf {
         let p = self.pods_dir().join(format!("{id}.sock"));
         if p.as_os_str().len() <= 100 {
@@ -150,6 +181,11 @@ impl Store {
         self.tmp
             .join(format!("cryopod-{}", nix::unistd::getuid()))
             .join(format!("{id}.sock"))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn socket_path(&self, id: i32) -> PathBuf {
+        self.pods_dir().join(format!("{id}.sock"))
     }
 
     /// The pod file's recorded socket, else the computed path.
@@ -168,10 +204,7 @@ impl Store {
             p.socket = self.socket_path(p.id).to_string_lossy().into_owned();
         }
         let dir = self.pods_dir();
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
+        make_dir(&dir)?;
         let json = serde_json::to_vec(&p).map_err(io::Error::other)?;
         let (tmp, mut f) = create_temp(&dir, p.id)?;
         let done = f.write_all(&json).and_then(|()| {
@@ -232,10 +265,7 @@ impl Store {
     }
 
     pub(crate) fn pause(&self, until: Option<SystemTime>) -> io::Result<()> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.state)?;
+        make_dir(&self.state)?;
         let body = match until {
             Some(t) => {
                 let secs = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
@@ -285,12 +315,11 @@ fn create_temp(dir: &Path, id: i32) -> io::Result<(PathBuf, fs::File)> {
             N.fetch_add(1, Ordering::Relaxed)
         );
         let path = dir.join(name);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        match opts.open(&path) {
             Ok(f) => return Ok((path, f)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = e,
             Err(e) => return Err(e),
@@ -299,9 +328,9 @@ fn create_temp(dir: &Path, id: i32) -> io::Result<(PathBuf, fs::File)> {
     Err(last)
 }
 
-/// `kill(pid, 0)`: ESRCH means dead; EPERM means alive but not ours.
+/// Whether `pid` is a live process (see [`sys::process_alive`]).
 fn alive(pid: i32) -> bool {
-    !matches!(kill(Pid::from_raw(pid), None), Err(e) if e != Errno::EPERM)
+    sys::process_alive(pid)
 }
 
 pub(crate) fn save(p: &Pod) -> io::Result<()> {

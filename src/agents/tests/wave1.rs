@@ -255,6 +255,7 @@ Options:
 
 /// A fake `kilo` that prints `rows` only for the exact `session list` call cryopod makes
 /// (in `session list`, `-s` means search, so it must not be passed).
+#[cfg(unix)]
 fn fake_kilo(dir: &TempDir, rows: &serde_json::Value) -> std::path::PathBuf {
     let bin = dir.path().join("kilo");
     crate::testutil::write_exe(
@@ -272,6 +273,7 @@ fn kilo(bin: &Path) -> OpenCode {
     k
 }
 
+#[cfg(unix)]
 fn dir_pod(dir: &TempDir) -> PodView {
     PodView {
         cwd: dir.path().to_str().unwrap().to_owned(),
@@ -299,6 +301,7 @@ fn kilo_args() {
 }
 
 #[test]
+#[cfg(unix)]
 fn kilo_uses_its_session_list_and_env_hook() {
     let _env = crate::testutil::env_lock();
     let ms = super::now_ms();
@@ -1061,6 +1064,7 @@ fn review_02_qwen_reads_qwen_runtime_dir_inside_a_pod() {
 /// #3: --fork / --cloud-fork / --fork-session start a new session: no recorded id, and not an
 /// unnamed resume, so the born-after-start rule finds the fork.
 #[test]
+#[cfg(unix)]
 fn review_03_fork_flags_record_no_session() {
     let _env = crate::testutil::env_lock();
     let k = kilo(Path::new(""));
@@ -1361,6 +1365,7 @@ fn review_13_mixed_flags_and_double_dash() {
 /// r2 #1: a pod started in DIR is not a rival of `hermes --in DIR` started elsewhere (rivals
 /// share the pod's cwd), so the folder rule refuses when `--in` names another folder.
 #[test]
+#[cfg(unix)]
 fn r2_01_hermes_in_another_folder_refuses_the_folder_rule() {
     let home = TempDir::new();
     let t = now_secs();

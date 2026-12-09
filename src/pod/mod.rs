@@ -10,12 +10,17 @@ mod proxy;
 pub(crate) mod safety;
 mod screen;
 mod unsent;
+mod win32_input;
 
 use std::env;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
 use std::process::ExitStatus;
 use std::sync::atomic::AtomicI64;
 use std::sync::mpsc::{self, Sender};
@@ -23,13 +28,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use nix::poll::PollFlags;
-use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
+#[cfg(unix)]
 use signal_hook::iterator::Signals;
 
 use crate::agents::Agent;
 use crate::config::Config;
 use crate::state::{self, Pod};
+#[cfg(unix)]
+use crate::sys::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
 use crate::{cli, sys};
 use event_loop::{Event, Loop, Settings};
 use proxy::Sinks;
@@ -67,10 +75,19 @@ pub(crate) fn run(agent: Box<dyn Agent>, name: &str, args: &[String], cfg: Confi
         }
     };
     // Caught before raw mode starts: a SIGTERM in between must not leave the terminal raw.
+    #[cfg(unix)]
     let signals = match Signals::new([SIGWINCH, SIGHUP, SIGTERM, SIGINT, SIGQUIT]) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("cryopod: signals: {e}");
+            return 1;
+        }
+    };
+    #[cfg(windows)]
+    let signals = match sys::console_signals() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("cryopod: console events: {e}");
             return 1;
         }
     };
@@ -138,7 +155,10 @@ fn clean_up_on_panic(id: i32) {
 /// Reads stdin on its own thread; each chunk carries its arrival time.
 fn spawn_input(tx: &Sender<Event>) {
     let tx = tx.clone();
+    #[cfg(unix)]
     let stdin = io::stdin().as_fd().try_clone_to_owned().map(File::from);
+    #[cfg(windows)]
+    let stdin = io::stdin().as_handle().try_clone_to_owned().map(File::from);
     thread::spawn(move || {
         let Ok(mut stdin) = stdin else {
             let _ = tx.send(Event::InputClosed);
@@ -158,6 +178,7 @@ fn spawn_input(tx: &Sender<Event>) {
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 // made non-blocking after the start: wait for input, then read again
+                #[cfg(unix)]
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     if sys::wait_ready(stdin.as_fd(), PollFlags::POLLIN).is_err() {
                         break;
@@ -170,6 +191,7 @@ fn spawn_input(tx: &Sender<Event>) {
     });
 }
 
+#[cfg(unix)]
 fn spawn_signals(mut signals: Signals, tx: &Sender<Event>) {
     let tx = tx.clone();
     thread::spawn(move || {
@@ -181,11 +203,29 @@ fn spawn_signals(mut signals: Signals, tx: &Sender<Event>) {
     });
 }
 
+#[cfg(windows)]
+fn spawn_signals(signals: mpsc::Receiver<i32>, tx: &Sender<Event>) {
+    let tx = tx.clone();
+    thread::spawn(move || {
+        for sig in signals {
+            if tx.send(Event::Signal(sig)).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+#[cfg(unix)]
 fn exit_code(status: ExitStatus) -> i32 {
     status
         .code()
         .or_else(|| status.signal().map(|s| 128 + s))
         .unwrap_or(1)
+}
+
+#[cfg(windows)]
+fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
 }
 
 /// A positive Go duration (`500ms`, `1m30s`) from the environment.

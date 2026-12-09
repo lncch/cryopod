@@ -1,14 +1,19 @@
 //! Helpers for unit tests that need a scratch directory or a child that is always reaped.
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+#[cfg(unix)]
 use nix::sys::signal::{killpg, Signal};
+#[cfg(unix)]
 use nix::unistd::Pid;
 
 /// A fresh directory under the system temp dir, removed on drop.
@@ -40,9 +45,12 @@ impl Drop for TempDir {
 
 /// A child in its own process group; dropping it kills the whole group and reaps the child,
 /// so `sh -c "sleep 30; :"` leaves no orphan `sleep`.
+/// Unix only: its callers are Unix-only tests.
+#[cfg(unix)]
 #[derive(Debug)]
 pub(crate) struct Group(Child);
 
+#[cfg(unix)]
 impl Group {
     pub(crate) fn start(cmd: &mut Command) -> Group {
         Group(cmd.process_group(0).spawn().expect("spawn child"))
@@ -53,6 +61,7 @@ impl Group {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
         let _ = killpg(Pid::from_raw(self.pid()), Signal::SIGKILL);
@@ -75,6 +84,7 @@ pub(crate) fn env_lock() -> MutexGuard<'static, ()> {
 /// for writing. A file written by this test process can be held by a child that another test
 /// thread forks at that moment, until that child execs. Only the short-lived `cp` ever opens
 /// `dst` for writing here, so no fork of this process can hold it.
+#[cfg(unix)]
 pub(crate) fn copy_exe(src: &Path, dst: &Path) {
     let ok = Command::new("cp")
         .arg(src)
@@ -87,6 +97,8 @@ pub(crate) fn copy_exe(src: &Path, dst: &Path) {
 }
 
 /// Creates an executable script `dst` with `body` (see [`copy_exe`] for why it is copied).
+/// Unix only: its scripts are `sh` scripts, which Windows cannot run.
+#[cfg(unix)]
 pub(crate) fn write_exe(dst: &Path, body: &str) {
     let src = dst.with_extension("script-src");
     fs::write(&src, body).expect("write script source");

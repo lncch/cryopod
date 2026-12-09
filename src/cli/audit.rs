@@ -8,6 +8,7 @@ use std::io;
 use serde::Serialize;
 
 use super::out;
+#[cfg(unix)]
 use crate::adopt::{under_pod, Adopter};
 use crate::agents;
 use crate::procs::{self, Table};
@@ -61,7 +62,6 @@ pub(super) fn audit(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let adopter = Adopter::real();
     // a frozen pod is only the pod process, named like its agent: not an agent
     let frozen: HashSet<i32> = state::list()
         .unwrap_or_default()
@@ -69,7 +69,14 @@ pub(super) fn audit(args: &[String]) -> i32 {
         .filter(|p| p.state == "frozen")
         .map(|p| p.id)
         .collect();
-    let rows = scan(&t, &frozen, &under_pod, &|pid| adopter.cwd_of(pid));
+    #[cfg(unix)]
+    let rows = {
+        let adopter = Adopter::real();
+        scan(&t, &frozen, &under_pod, &|pid| adopter.cwd_of(pid))
+    };
+    // Windows: no lsof, so no folders; the pod check reads the executable paths instead.
+    #[cfg(windows)]
+    let rows = scan(&t, &frozen, &under_pod_windows, &|_| String::new());
     let frozen_pods = frozen.iter().filter(|&&id| t.get(id).is_some()).count();
     if !as_json {
         out(&render(&rows, frozen_pods));
@@ -91,6 +98,20 @@ pub(super) fn audit(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+/// Windows: whether `pid` or an ancestor runs the cryopod executable (a pod). Only the Unix
+/// check needs an owner test; on Windows an unreadable executable simply does not count.
+#[cfg(windows)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "scan takes a fallible check; the Unix check can fail"
+)]
+fn under_pod_windows(t: &Table, pid: i32) -> io::Result<bool> {
+    Ok(t.ancestors(pid).into_iter().any(|p| {
+        procs::exec_path(p)
+            .is_ok_and(|path| path.file_name() == Some(std::ffi::OsStr::new("cryopod.exe")))
+    }))
 }
 
 /// One row per agent process with no agent above it (a pod is named like its agent, so the

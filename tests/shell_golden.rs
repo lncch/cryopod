@@ -4,6 +4,7 @@
 //! agents) and applies the mask rules of tests/golden/README.md while writing its output.
 //! Needs `bash`, `go`, `python3` and `lsof` on PATH (checked first); `CRYOPOD_SKIP_GO=1` skips
 //! these tests when only `go` is missing.
+#![cfg(unix)]
 
 use std::collections::HashMap;
 use std::env;

@@ -10,18 +10,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use nix::sys::signal::Signal;
-use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
-
 use super::proxy::{self, Proc, Sinks};
 use super::safety::{self, Force, UserPin};
 use super::screen::{self, Chat, CLEAR, FOCUS_IN, FOCUS_OUT};
 use super::unsent::{split_replies, Unsent};
+use super::win32_input::to_legacy;
 use crate::agents::{self, Agent, FindError, Info, PodView};
 use crate::config::Config;
 use crate::procs::{self, Table};
 use crate::state::{self, Pod, Reply, Request};
-use crate::sys;
+use crate::sys::{self, SIGHUP, SIGTERM, SIGWINCH};
 
 /// What list judges by when auto-freeze is off.
 const DEFAULT_MIN_IDLE: Duration = Duration::from_mins(20);
@@ -434,12 +432,18 @@ impl Loop {
             let after_drawn = self.drawn_at.is_none_or(|d| at > d);
             // a terminal's own replies (cursor reports, device attributes) are not keys
             b = split_replies(&b).1;
+            // the checks read what was typed (a win32 key-up is nothing); the thaw keeps the raw bytes
+            let typed = to_legacy(&b);
             if !focused && !after_drawn && self.chat == Chat::Deleted {
                 return; // typed for the deleted chat, not to start a new one
             }
-            if !focused && b.is_empty() {
-            } else if !focused && self.q.is_none() && (b == b"q" || b == b"Q") && after_drawn {
-                self.q = Some((at, b[0])); // closes unless more keys follow within Q_QUIET
+            if !focused && typed.is_empty() {
+            } else if !focused
+                && self.q.is_none()
+                && (typed == b"q" || typed == b"Q")
+                && after_drawn
+            {
+                self.q = Some((at, typed[0])); // closes unless more keys follow within Q_QUIET
             } else {
                 if let Some((_, q)) = self.q {
                     b.insert(0, q); // a waiting q is a wake key too, in order
@@ -471,7 +475,8 @@ impl Loop {
             self.queue.extend_from_slice(&b);
             return;
         }
-        self.unsent.feed(&b);
+        // the agent gets the raw bytes; the tracker reads what the keys typed
+        self.unsent.feed(&to_legacy(&b));
         // the first key bounds when a prompt can have been sent; an Enter or an unknown
         // sequence says one may have been (a terminal reply or a lone key does not)
         if self.unsent.take_keyed() {
@@ -595,8 +600,8 @@ impl Loop {
 
     /// Forwards `sig` to the agent, waits at most [`HANGUP_WAIT`] for it; returns 128 + `sig`.
     fn hangup(&mut self, sig: i32) -> i32 {
-        if let (Some(c), Ok(s)) = (&self.cur, Signal::try_from(sig)) {
-            c.signal(s);
+        if let Some(c) = &self.cur {
+            c.signal(sig);
             c.wait_exit(HANGUP_WAIT);
         }
         128 + sig
@@ -642,7 +647,9 @@ impl Loop {
             started: self.p.started.map(SystemTime::from),
             idle_for: min_idle,
             busy_shells: t.busy_shells(child, self.set.bg_min).len(),
-            agent_children: t.agent_children(child, &agents::names()).len(),
+            agent_children: t
+                .agent_children(t.agent_root(child, &agents::names()), &agents::names())
+                .len(),
             caller_is_descendant: anc.contains(&child) || anc.contains(&self.p.id),
             loop_pinned: self.schedule_pending,
             user_pinned: if self.p.pinned {
@@ -689,7 +696,7 @@ impl Loop {
 
     fn stop_agent(&mut self, info: Info, mb: i64) -> Option<String> {
         let c = self.cur.as_ref()?;
-        c.signal(Signal::SIGTERM); // agents save as they go; SIGTERM lets them finish
+        c.signal(SIGTERM); // agents save as they go; SIGTERM lets them finish
         let sent = Instant::now();
         if !c.wait_exit(self.set.term_wait) {
             // if it exits soon, the freeze finishes then

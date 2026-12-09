@@ -11,6 +11,7 @@ mod list;
 mod pause;
 mod pin;
 mod run;
+#[cfg(unix)]
 mod setup;
 mod status;
 
@@ -18,6 +19,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -79,9 +81,17 @@ pub(crate) fn main(args: &[String]) -> i32 {
         "forget" => forget::forget(rest),
         "config" => config::config_cmd(rest),
         "adopt" => adopt::adopt(rest),
+        #[cfg(unix)]
         "alias" => setup::alias(rest),
+        #[cfg(unix)]
         "setup" => setup::setup(rest),
+        #[cfg(unix)]
         "uninstall" => setup::uninstall(rest),
+        #[cfg(windows)]
+        "alias" | "setup" | "uninstall" => {
+            eprintln!("cryopod {cmd} is not supported on Windows yet; run `cryopod run claude`");
+            1
+        }
         "version" | "--version" | "-V" => {
             // A closed stdout is not worth a panic (and an abort) here.
             let _ = writeln!(io::stdout(), "cryopod {VERSION}");
@@ -154,7 +164,7 @@ fn parse_duration(s: &str) -> Result<Duration, String> {
 /// Finds `name` like Go's `exec.LookPath`: a name with a slash is used as is; otherwise the
 /// first executable in `PATH` wins, and a match in a relative `PATH` entry is refused.
 pub(crate) fn look_path(name: &str) -> Option<PathBuf> {
-    if name.contains('/') {
+    if has_dir_part(name) {
         return is_executable(Path::new(name)).then(|| PathBuf::from(name));
     }
     look_path_in(name, &env::var_os("PATH")?)
@@ -162,17 +172,57 @@ pub(crate) fn look_path(name: &str) -> Option<PathBuf> {
 
 /// [`look_path`] over an explicit `PATH` value (tests and `adopt` pass their own).
 pub(crate) fn look_path_in(name: &str, path: &OsStr) -> Option<PathBuf> {
-    if name.contains('/') {
+    if has_dir_part(name) {
         return is_executable(Path::new(name)).then(|| PathBuf::from(name));
     }
     let found = env::split_paths(path)
-        .map(|dir| dir.join(name))
+        .flat_map(|dir| candidates(dir.join(name)))
         .find(|p| is_executable(p))?;
     found.is_absolute().then_some(found)
 }
 
+#[cfg(unix)]
+fn has_dir_part(name: &str) -> bool {
+    name.contains('/')
+}
+
+#[cfg(windows)]
+fn has_dir_part(name: &str) -> bool {
+    name.contains(['/', '\\'])
+}
+
+#[cfg(unix)]
+fn candidates(p: PathBuf) -> impl Iterator<Item = PathBuf> {
+    std::iter::once(p)
+}
+
+/// Windows: the name as given, then with each runnable extension (the PATHEXT ones `CreateProcess`
+/// can start; `.ps1` is not one of them).
+#[cfg(windows)]
+fn candidates(p: PathBuf) -> impl Iterator<Item = PathBuf> {
+    const EXTS: [&str; 4] = ["exe", "com", "cmd", "bat"];
+    let with_ext = EXTS.map(|e| {
+        let mut s = p.clone().into_os_string();
+        s.push(".");
+        s.push(e);
+        PathBuf::from(s)
+    });
+    std::iter::once(p).chain(with_ext)
+}
+
+#[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
     fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Windows: a regular file with an extension `CreateProcess` runs.
+#[cfg(windows)]
+fn is_executable(p: &Path) -> bool {
+    const RUNNABLE: [&str; 4] = ["exe", "com", "cmd", "bat"];
+    fs::metadata(p).is_ok_and(|m| m.is_file())
+        && p.extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|e| RUNNABLE.iter().any(|r| r.eq_ignore_ascii_case(e)))
 }
 
 #[cfg(test)]

@@ -560,10 +560,10 @@ fn is_uuid(s: &str) -> bool {
         })
 }
 
-/// A random (version 4) UUID from the OS; `None` when `/dev/urandom` cannot be read.
+/// A random (version 4) UUID from the OS; `None` when the OS random source cannot be read.
 fn new_uuid() -> Option<String> {
     let mut b = [0u8; 16];
-    io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").ok()?, &mut b).ok()?;
+    crate::sys::random_bytes(&mut b).ok()?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex = b.iter().fold(String::new(), |mut s, x| {

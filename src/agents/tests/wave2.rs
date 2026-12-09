@@ -384,6 +384,7 @@ fn r1_02_a_rival_owns_a_session_from_its_start_second() {
 }
 
 #[test]
+#[cfg(unix)]
 fn goose_home_follows_its_env() {
     let _lock = env_lock();
     let old = ["GOOSE_PATH_ROOT", "XDG_DATA_HOME", "HOME"].map(|k| (k, env::var_os(k)));
@@ -780,6 +781,7 @@ fn r3_02_only_a_frozen_rivals_session_is_trusted() {
 /// shows its agent's name, and its binary may be a renamed copy), so a pod file whose pid is
 /// now another process still counts as a rival: refusing is the safe side (README limits).
 #[test]
+#[cfg(unix)]
 fn r5_01_a_stale_pod_file_still_counts_as_a_rival() {
     let mut sleep = std::process::Command::new("sleep")
         .arg("30")

@@ -1,18 +1,60 @@
 //! Platform calls: PTY, termios, window size, exec. Every `unsafe` block in the crate lives here.
 
+#[cfg(windows)]
+mod windows;
+
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::mem::MaybeUninit;
+#[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
+#[cfg(unix)]
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::process::Child;
+#[cfg(unix)]
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::sync::{Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use nix::errno::Errno;
+#[cfg(unix)]
 use nix::fcntl::{fcntl, FcntlArg, FdFlag, OFlag};
+#[cfg(unix)]
 use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
+#[cfg(unix)]
+use nix::sys::signal::kill;
+#[cfg(unix)]
 use nix::sys::termios::{self, ControlFlags, InputFlags, LocalFlags, OutputFlags, SetArg, Termios};
+#[cfg(unix)]
+use nix::unistd::Pid;
+
+#[cfg(windows)]
+pub(crate) use windows::{
+    alive as process_alive, clear_nonblocking, command_line, console_signals, enter_raw, exec_as,
+    image_path, process_rows, random_bytes, release_free_memory, spawn_agent, split_command_line,
+    utc_offset, winsize, Pty,
+};
+#[cfg(windows)]
+pub(crate) type Saved = windows::Saved;
+
+/// Signal numbers as the Unix ones (`signal_hook`'s values), so `Event::Signal(i32)` is the
+/// same on both platforms. Windows has no signals: the console events map onto these.
+#[cfg(unix)]
+pub(crate) use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
+#[cfg(windows)]
+pub(crate) const SIGHUP: i32 = 1;
+#[cfg(windows)]
+pub(crate) const SIGTERM: i32 = 15;
+#[cfg(windows)]
+pub(crate) const SIGWINCH: i32 = 28;
 
 /// A terminal's size in cells and pixels.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,6 +65,7 @@ pub(crate) struct Winsize {
     pub(crate) ypixel: u16,
 }
 
+#[cfg(unix)]
 impl From<&Winsize> for libc::winsize {
     fn from(w: &Winsize) -> Self {
         libc::winsize {
@@ -34,6 +77,7 @@ impl From<&Winsize> for libc::winsize {
     }
 }
 
+#[cfg(unix)]
 impl From<libc::winsize> for Winsize {
     fn from(w: libc::winsize) -> Self {
         Winsize {
@@ -46,6 +90,7 @@ impl From<libc::winsize> for Winsize {
 }
 
 /// Opens a PTY pair sized `ws`, returning `(master, slave)`; both are close-on-exec.
+#[cfg(unix)]
 pub(crate) fn openpty(ws: &Winsize) -> io::Result<(OwnedFd, OwnedFd)> {
     let ws = libc::winsize::from(ws);
     let pty = nix::pty::openpty(&ws, None)?;
@@ -58,6 +103,7 @@ pub(crate) fn openpty(ws: &Winsize) -> io::Result<(OwnedFd, OwnedFd)> {
 
 /// Clears `O_NONBLOCK` on `fd`'s open file. A terminal shared with other programs can be left
 /// non-blocking (Node CLIs do this); the pod's reads and writes expect it to block.
+#[cfg(unix)]
 pub(crate) fn clear_nonblocking(fd: impl AsFd) -> io::Result<()> {
     let fl = OFlag::from_bits_retain(fcntl(&fd, FcntlArg::F_GETFL)?);
     if fl.contains(OFlag::O_NONBLOCK) {
@@ -68,6 +114,7 @@ pub(crate) fn clear_nonblocking(fd: impl AsFd) -> io::Result<()> {
 
 /// Waits until `fd` is ready for `events`, or hung up or failed (the next read or write then
 /// reports it): for a read or write that said it would block.
+#[cfg(unix)]
 pub(crate) fn wait_ready(fd: BorrowedFd<'_>, events: PollFlags) -> io::Result<()> {
     loop {
         match poll(&mut [PollFd::new(fd, events)], PollTimeout::NONE) {
@@ -79,6 +126,7 @@ pub(crate) fn wait_ready(fd: BorrowedFd<'_>, events: PollFlags) -> io::Result<()
 }
 
 /// Spawns `cmd` with `slave` as stdin, stdout, stderr and controlling terminal, in a new session.
+#[cfg(unix)]
 pub(crate) fn spawn_on_pty(cmd: &mut Command, slave: &OwnedFd) -> io::Result<Child> {
     cmd.stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
@@ -92,6 +140,7 @@ pub(crate) fn spawn_on_pty(cmd: &mut Command, slave: &OwnedFd) -> io::Result<Chi
 /// Makes `cmd` start in a new session with no controlling terminal. It is also its own process
 /// group (pgid = pid), so `killpg` reaches its children; opening `/dev/tty` fails at once
 /// instead of stopping it, as a background group on the user's terminal would be.
+#[cfg(unix)]
 pub(crate) fn new_session(cmd: &mut Command) -> &mut Command {
     // SAFETY: the hook runs in the forked child before exec; setsid is async-signal-safe,
     // and the hook allocates nothing and takes no locks.
@@ -100,6 +149,7 @@ pub(crate) fn new_session(cmd: &mut Command) -> &mut Command {
 
 /// Starts a new session with fd 0 (the PTY slave, installed by std before this runs) as its
 /// controlling terminal.
+#[cfg(unix)]
 fn become_session_leader() -> io::Result<()> {
     nix::unistd::setsid()?;
     // SAFETY: TIOCSCTTY takes an int argument and touches no memory of ours.
@@ -114,12 +164,13 @@ fn tiocsctty() -> libc::c_ulong {
     libc::c_ulong::from(libc::TIOCSCTTY)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn tiocsctty() -> libc::Ioctl {
     libc::TIOCSCTTY
 }
 
 /// Reads the window size of the terminal on `fd`.
+#[cfg(unix)]
 pub(crate) fn winsize(fd: impl AsFd) -> io::Result<Winsize> {
     let mut ws = libc::winsize {
         ws_row: 0,
@@ -138,6 +189,7 @@ pub(crate) fn winsize(fd: impl AsFd) -> io::Result<Winsize> {
 
 /// Sets the window size of the terminal on `fd`; on a PTY master the kernel sends SIGWINCH
 /// to the slave's foreground process group.
+#[cfg(unix)]
 pub(crate) fn set_winsize(fd: impl AsFd, ws: &Winsize) -> io::Result<()> {
     let ws = libc::winsize::from(ws);
     // SAFETY: TIOCSWINSZ only reads one `winsize` through the pointer, which points at a live
@@ -149,9 +201,13 @@ pub(crate) fn set_winsize(fd: impl AsFd, ws: &Winsize) -> io::Result<()> {
     Ok(())
 }
 
+/// The settings of a terminal before it went raw: a terminal handle and its termios.
+#[cfg(unix)]
+type Saved = (OwnedFd, Termios);
+
 /// The terminal and settings to put back: by [`RawMode`]'s drop, or by the panic hook,
 /// because `panic = "abort"` skips destructors.
-static SAVED: Mutex<Option<(OwnedFd, Termios)>> = Mutex::new(None);
+static SAVED: Mutex<Option<Saved>> = Mutex::new(None);
 
 /// A terminal in raw mode; dropping it restores the settings it found.
 #[derive(Debug)]
@@ -160,7 +216,16 @@ pub(crate) struct RawMode {
 }
 
 impl RawMode {
+    /// Puts the terminal on `input` into raw mode, with the same flags as Go's `term.MakeRaw`.
+    #[cfg(windows)]
+    pub(crate) fn enable(input: impl AsHandle) -> io::Result<RawMode> {
+        let saved = enter_raw(input.as_handle())?;
+        *SAVED.lock().unwrap_or_else(PoisonError::into_inner) = Some(saved);
+        Ok(RawMode { _private: () })
+    }
+
     /// Puts the terminal on `fd` into raw mode, with the same flags as Go's `term.MakeRaw`.
+    #[cfg(unix)]
     pub(crate) fn enable(fd: impl AsFd) -> io::Result<RawMode> {
         let saved = termios::tcgetattr(&fd)?;
         let mut raw = saved.clone();
@@ -199,9 +264,17 @@ impl Drop for RawMode {
     }
 }
 
-fn restore(saved: Option<(OwnedFd, Termios)>) {
+#[cfg(unix)]
+fn restore(saved: Option<Saved>) {
     if let Some((fd, t)) = saved {
         let _ = termios::tcsetattr(&fd, SetArg::TCSANOW, &t);
+    }
+}
+
+#[cfg(windows)]
+fn restore(saved: Option<Saved>) {
+    if let Some(s) = saved {
+        windows::restore(&s);
     }
 }
 
@@ -246,6 +319,7 @@ extern "C" {
 
 /// Hands memory the allocator keeps after `free` back to the system. A pod's tick builds and
 /// drops a process table; without this the freed pages stay dirty in the pod's footprint.
+#[cfg(unix)]
 pub(crate) fn release_free_memory() {
     #[cfg(target_os = "macos")]
     // SAFETY: a null zone means all zones, which libmalloc documents; the call takes no locks
@@ -261,6 +335,7 @@ pub(crate) fn release_free_memory() {
 }
 
 /// The local time zone's offset from UTC, in seconds, at `unix` seconds since the epoch.
+#[cfg(unix)]
 pub(crate) fn utc_offset(unix: i64) -> io::Result<i32> {
     let mut tm = MaybeUninit::<libc::tm>::zeroed();
     // time_t is i64 on every release target; a 32-bit target fails to compile, not misbehaves.
@@ -278,6 +353,7 @@ pub(crate) fn utc_offset(unix: i64) -> io::Result<i32> {
 
 /// Replaces this process with `path`, which sees `argv0` as its name, `args` as its arguments
 /// and the inherited environment plus `env`. Returns only on failure.
+#[cfg(unix)]
 pub(crate) fn exec_as(
     argv0: &str,
     path: &Path,
@@ -289,6 +365,67 @@ pub(crate) fn exec_as(
         .args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
         .exec()
+}
+
+/// The agent's pseudoterminal, as the pod holds it: its output and input, resizes, and the
+/// process it runs. On Unix the master side of a PTY.
+#[cfg(unix)]
+#[derive(Debug)]
+pub(crate) struct Pty {
+    master: OwnedFd,
+}
+
+#[cfg(unix)]
+impl Pty {
+    /// A handle to read the agent's output from.
+    pub(crate) fn output(&self) -> io::Result<std::fs::File> {
+        Ok(std::fs::File::from(self.master.try_clone()?))
+    }
+
+    /// A handle to write the agent's input to.
+    pub(crate) fn input(&self) -> io::Result<std::fs::File> {
+        Ok(std::fs::File::from(self.master.try_clone()?))
+    }
+
+    pub(crate) fn resize(&self, ws: &Winsize) -> io::Result<()> {
+        set_winsize(&self.master, ws)
+    }
+}
+
+/// Starts `bin` (seen as `name`) with `args`, `env` and `dir` on a new PTY sized `ws`. The
+/// child is its own session leader with the PTY as its terminal.
+#[cfg(unix)]
+pub(crate) fn spawn_agent(
+    bin: &Path,
+    name: &str,
+    args: &[String],
+    env: &[(&str, &str)],
+    dir: &Path,
+    ws: &Winsize,
+) -> io::Result<(Pty, Child)> {
+    let (master, slave) = openpty(ws)?;
+    let child = spawn_on_pty(
+        Command::new(bin)
+            .arg0(name)
+            .args(args)
+            .envs(env.iter().copied())
+            .current_dir(dir),
+        &slave,
+    )?;
+    drop(slave);
+    Ok((Pty { master }, child))
+}
+
+/// Whether `pid` is a live process. ESRCH means dead; EPERM means alive but not ours.
+#[cfg(unix)]
+pub(crate) fn process_alive(pid: i32) -> bool {
+    !matches!(kill(Pid::from_raw(pid), None), Err(e) if e != Errno::EPERM)
+}
+
+/// Fills `buf` with random bytes from the OS (`/dev/urandom`).
+#[cfg(unix)]
+pub(crate) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
+    io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, buf)
 }
 
 /// The raw `kern.procargs2` bytes of `pid` (macOS): an int32 argc, the exec path, padding, the

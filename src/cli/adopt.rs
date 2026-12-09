@@ -1,9 +1,18 @@
 //! `cryopod adopt [--dry-run] [--include-unverified]`.
 
+#[cfg(windows)]
+pub(super) fn adopt(_args: &[String]) -> i32 {
+    eprintln!("cryopod: adopt is not supported on Windows yet");
+    1
+}
+
+#[cfg(unix)]
 use std::io;
 
+#[cfg(unix)]
 use crate::adopt::{Adopter, Run, Verify};
 
+#[cfg(unix)]
 pub(super) fn adopt(args: &[String]) -> i32 {
     let (mut run, mut verify) = (Run::Apply, Verify::Strict);
     for a in args {

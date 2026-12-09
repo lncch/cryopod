@@ -1,6 +1,8 @@
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,10 +10,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use uds_windows::UnixStream;
 
 use time::OffsetDateTime;
 
-use super::control::{ensure_dir, run_loop};
+#[cfg(unix)]
+use super::control::ensure_dir;
+use super::control::run_loop;
 use super::gotime::parse;
 use super::*;
 use crate::testutil::TempDir;
@@ -20,8 +26,16 @@ fn store(d: &TempDir) -> Store {
     Store::new(d.path().join("state"), d.path().join("tmp"))
 }
 
+/// The pid of a process that has already exited.
 fn dead_pid() -> i32 {
-    let mut c = Command::new("true").spawn().expect("spawn true");
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "exit 0"]);
+        c
+    } else {
+        Command::new("true")
+    };
+    let mut c = cmd.spawn().expect("spawn a process that exits");
     let pid = i32::try_from(c.id()).expect("pid");
     c.wait().expect("wait");
     pid
@@ -120,9 +134,13 @@ fn control_round_trip() {
     let r = s.call(id, &req, Duration::from_secs(2)).expect("call");
     assert!(r.ok && r.error == "freeze" && r.pod.id == 7, "{r:?}");
     let sock = s.socket_path(id);
-    let mode = fs::symlink_metadata(&sock).expect("socket exists");
-    assert!(mode.file_type().is_socket());
-    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    // Unix socket files carry a 0600 mode; Windows socket files have no mode to check.
+    #[cfg(unix)]
+    {
+        let mode = fs::symlink_metadata(&sock).expect("socket exists");
+        assert!(mode.file_type().is_socket());
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    }
     server.stop();
     assert!(!sock.exists(), "socket not removed");
     let start = Instant::now();
@@ -140,6 +158,7 @@ fn control_round_trip() {
 }
 
 #[test]
+#[cfg(unix)]
 fn long_socket_path_falls_back_to_tmpdir() {
     let d = TempDir::new();
     let long = d.path().join("a".repeat(90));
@@ -411,6 +430,7 @@ fn save_removes_its_temp_file_when_the_rename_fails() {
 }
 
 #[test]
+#[cfg(unix)]
 fn ensure_dir_tightens_and_rejects_symlinks() {
     let d = TempDir::new();
     let wide = d.path().join("wide");
@@ -463,6 +483,7 @@ fn list_cleans_v01_leftovers() {
 }
 
 #[test]
+#[cfg(unix)]
 fn state_dir_rules() {
     let get = |pairs: &'static [(&'static str, &'static str)]| {
         move |k: &str| {

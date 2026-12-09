@@ -2,13 +2,18 @@
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +45,14 @@ const MAX_REQUEST: u64 = 64 << 10;
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Makes `dir` and checks it is ours, a real directory (not a symlink) and private.
+#[cfg(windows)]
+pub(super) fn ensure_dir(dir: &Path) -> io::Result<()> {
+    // The state dir is in the user's profile: its owner and mode are not checked.
+    fs::create_dir_all(dir)
+}
+
+/// Makes `dir` and checks it is ours, a real directory (not a symlink) and private.
+#[cfg(unix)]
 pub(super) fn ensure_dir(dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -97,6 +110,7 @@ impl Store {
         ensure_dir(path.parent().unwrap_or(Path::new(".")))?;
         let _ = fs::remove_file(&path);
         let ln = UnixListener::bind(&path)?;
+        #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let stopped = Arc::new(AtomicBool::new(false));
         let (flag, deadline) = (Arc::clone(&stopped), self.read_deadline);

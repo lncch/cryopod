@@ -3,11 +3,16 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::process::Child;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(unix)]
 use serde_json::{json, Value};
+#[cfg(unix)]
 use time::format_description::well_known::Rfc3339;
+#[cfg(unix)]
 use time::{Duration, OffsetDateTime};
 
 const BIN: &str = env!("CARGO_BIN_EXE_cryopod");
@@ -29,8 +34,10 @@ fn scratch() -> PathBuf {
 }
 
 /// Five live stand-in pids (`sleep`), killed and reaped on drop.
+#[cfg(unix)]
 struct Sleepers(Vec<Child>);
 
+#[cfg(unix)]
 impl Sleepers {
     fn new() -> Self {
         Sleepers(
@@ -54,6 +61,7 @@ impl Sleepers {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Sleepers {
     fn drop(&mut self) {
         for c in &mut self.0 {
@@ -63,16 +71,19 @@ impl Drop for Sleepers {
     }
 }
 
+#[cfg(unix)]
 enum Times {
     Relative,
     Fixed,
 }
 
+#[cfg(unix)]
 fn iso(t: OffsetDateTime) -> String {
     t.format(&Rfc3339).expect("format time")
 }
 
 /// tools.py `mkstate`: the four Go-written fixtures with titles, sizes, times and paths edited.
+#[cfg(unix)]
 fn mkstate(state: &Path, times: &Times, pids: &[String]) {
     let dir = state.join("pods");
     fs::create_dir_all(&dir).expect("create pods dir");
@@ -140,6 +151,7 @@ fn list(dir: &Path, state: &Path, args: &[&str]) -> String {
 }
 
 /// tools.py `normpids`: pid N (in text order) becomes 1000001.. ; the ID column stays 7 wide.
+#[cfg(unix)]
 fn normpids(s: &str, pids: &[String]) -> String {
     let mut lines: Vec<String> = s.lines().map(str::to_owned).collect();
     for (i, pid) in pids.iter().enumerate() {
@@ -170,6 +182,7 @@ fn list_empty_matches_golden() {
 }
 
 #[test]
+#[cfg(unix)]
 fn list_json_matches_golden() {
     let dir = scratch();
     let state = dir.join("s");
@@ -181,6 +194,7 @@ fn list_json_matches_golden() {
 }
 
 #[test]
+#[cfg(unix)]
 fn list_text_matches_golden() {
     let dir = scratch();
     let state = dir.join("s");
