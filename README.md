@@ -45,8 +45,7 @@ or a binary from [Releases](https://github.com/lncch/cryopod/releases) (macOS ne
 
 **Windows (preview).** Download `cryopod_<version>_windows_amd64.zip` from
 [Releases](https://github.com/lncch/cryopod/releases), put `cryopod.exe` in a folder on your PATH,
-and start agents with `cryopod run claude`. Freeze, thaw and `list` work; `setup` and herdr/tmux
-adopt do not yet. Tested with Claude Code in Windows Terminal on Windows 11.
+and start agents with `cryopod run claude`. `cryopod setup` adds a `claude` function to your PowerShell profile. herdr/tmux adopt does not work on Windows yet. Tested with Claude Code in Windows Terminal on Windows 11.
 
 ## Use
 

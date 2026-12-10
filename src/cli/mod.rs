@@ -11,7 +11,6 @@ mod list;
 mod pause;
 mod pin;
 mod run;
-#[cfg(unix)]
 mod setup;
 mod status;
 
@@ -50,7 +49,7 @@ const USAGE: &str = "usage:
   cryopod forget <id>...            remove a dead pod's leftover file
   cryopod config [path | get <k> | set <k> <v>]
   cryopod adopt [--dry-run] [--include-unverified]
-  cryopod alias [--fish]            print aliases for agents found on PATH
+  cryopod alias [--fish|--powershell] print aliases for agents found on PATH
   cryopod setup [--yes]             add the alias block to your shell file
   cryopod uninstall                 remove that block
   cryopod version";
@@ -81,17 +80,9 @@ pub(crate) fn main(args: &[String]) -> i32 {
         "forget" => forget::forget(rest),
         "config" => config::config_cmd(rest),
         "adopt" => adopt::adopt(rest),
-        #[cfg(unix)]
         "alias" => setup::alias(rest),
-        #[cfg(unix)]
         "setup" => setup::setup(rest),
-        #[cfg(unix)]
         "uninstall" => setup::uninstall(rest),
-        #[cfg(windows)]
-        "alias" | "setup" | "uninstall" => {
-            eprintln!("cryopod {cmd} is not supported on Windows yet; run `cryopod run claude`");
-            1
-        }
         "version" | "--version" | "-V" => {
             // A closed stdout is not worth a panic (and an abort) here.
             let _ = writeln!(io::stdout(), "cryopod {VERSION}");

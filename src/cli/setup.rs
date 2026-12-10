@@ -1,10 +1,14 @@
 //! `alias`, `setup` and `uninstall`: the shell block that makes `claude` start under cryopod.
 
+#[cfg(unix)]
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{look_path, look_path_in};
@@ -20,8 +24,9 @@ pub(super) fn alias(args: &[String]) -> i32 {
 /// Runs at every shell start: `PATH` lookups only, nothing slow. `path` overrides `PATH`.
 fn alias_run(args: &[String], path: Option<&std::ffi::OsStr>, out: &mut dyn Write) -> i32 {
     let fish = matches!(args, [a] if a == "--fish");
-    if !args.is_empty() && !fish {
-        eprintln!("usage: cryopod alias [--fish]");
+    let ps = matches!(args, [a] if a == "--powershell");
+    if !args.is_empty() && !fish && !ps {
+        eprintln!("usage: cryopod alias [--fish|--powershell]");
         return 2;
     }
     for n in agents::names() {
@@ -32,6 +37,10 @@ fn alias_run(args: &[String], path: Option<&std::ffi::OsStr>, out: &mut dyn Writ
         if found.is_none() {
             continue;
         }
+        if ps {
+            let _ = writeln!(out, "function {n} {{ cryopod run {n} @args }}");
+            continue;
+        }
         let eq = if fish { ' ' } else { '=' };
         let _ = writeln!(out, "alias {n}{eq}'cryopod run {n}'");
     }
@@ -40,15 +49,16 @@ fn alias_run(args: &[String], path: Option<&std::ffi::OsStr>, out: &mut dyn Writ
 
 fn block_text(shell: &str) -> String {
     // if/fi, not &&: with cryopod missing the shell's $? stays 0
-    let line = if shell == "fish" {
-        "type -q cryopod; and cryopod alias --fish | source"
-    } else {
-        r#"if command -v cryopod >/dev/null 2>&1; then eval "$(cryopod alias)"; fi"#
+    let line = match shell {
+        "fish" => "type -q cryopod; and cryopod alias --fish | source",
+        "powershell" => "if (Get-Command cryopod -CommandType Application -ErrorAction SilentlyContinue) { cryopod alias --powershell | Out-String | Invoke-Expression }",
+        _ => r#"if command -v cryopod >/dev/null 2>&1; then eval "$(cryopod alias)"; fi"#,
     };
     format!("{START_MARKER}\n{line}\n{END_MARKER}\n")
 }
 
 /// The files to edit for a shell; `None` for an unknown shell.
+#[cfg(any(unix, test))]
 fn rc_files(shell: &str, home: &Path) -> Option<Vec<PathBuf>> {
     match shell {
         "zsh" => Some(vec![home.join(".zshrc")]),
@@ -100,6 +110,7 @@ fn own_aliases(rc: &[u8]) -> Vec<(&'static str, String)> {
     found
 }
 
+#[cfg(any(unix, test))]
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -111,11 +122,10 @@ fn has_block(s: &[u8]) -> bool {
             .any(|w| w.starts_with(start) && w[start.len()] == b'\n')
 }
 
-/// Writes atomically to the real file behind a symlink, keeping its mode.
+/// Writes atomically to the real file behind a symlink. Unix keeps the file's mode.
 fn write_through(path: &Path, data: &[u8]) -> io::Result<()> {
     static N: AtomicU32 = AtomicU32::new(0);
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mode = fs::metadata(&path).map_or(0o644, |m| m.permissions().mode() & 0o777);
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir)?;
     let (tmp, mut file) = loop {
@@ -124,27 +134,45 @@ fn write_through(path: &Path, data: &[u8]) -> io::Result<()> {
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
+        match create_tmp(&tmp) {
             Ok(f) => break (tmp, f),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     };
-    let done = write_file(&mut file, data, mode).and_then(|()| fs::rename(&tmp, &path));
+    let done = write_file(&mut file, data, &path).and_then(|()| fs::rename(&tmp, &path));
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     done
 }
 
-fn write_file(file: &mut File, data: &[u8], mode: u32) -> io::Result<()> {
+/// A new temp file. Unix gives it mode 0600 until `write_file` sets the target's mode.
+#[cfg(unix)]
+fn create_tmp(tmp: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(tmp)
+}
+
+#[cfg(not(unix))]
+fn create_tmp(tmp: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(tmp)
+}
+
+#[cfg(unix)]
+fn write_file(file: &mut File, data: &[u8], target: &Path) -> io::Result<()> {
+    let mode = fs::metadata(target).map_or(0o644, |m| m.permissions().mode() & 0o777);
     file.write_all(data)?;
     file.set_permissions(fs::Permissions::from_mode(mode))?;
+    file.sync_all()
+}
+
+#[cfg(not(unix))]
+fn write_file(file: &mut File, data: &[u8], _target: &Path) -> io::Result<()> {
+    file.write_all(data)?;
     file.sync_all()
 }
 
@@ -154,8 +182,11 @@ enum Input<'a> {
     Terminal(&'a mut dyn BufRead),
     /// Not a terminal: never write without `--yes`.
     Piped,
+    /// `--yes`: write without asking.
+    Yes,
 }
 
+#[cfg(unix)]
 pub(super) fn setup(args: &[String]) -> i32 {
     let Some(home) = home_dir() else {
         eprintln!("cryopod: $HOME is not defined");
@@ -172,28 +203,38 @@ pub(super) fn setup(args: &[String]) -> i32 {
     setup_run(args, &home, &shell, input, &mut io::stdout().lock())
 }
 
+#[cfg(unix)]
 fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
 }
 
+/// `--yes`, or no arguments: `Some(yes)`. `None` for anything else.
+fn parse_setup_args(args: &[String]) -> Option<bool> {
+    let mut yes = false;
+    for a in args {
+        if a != "--yes" {
+            return None;
+        }
+        yes = true;
+    }
+    Some(yes)
+}
+
 /// `shell` is `$SHELL` as it is (a path, or empty).
+#[cfg(any(unix, test))]
 fn setup_run(
     args: &[String],
     home: &Path,
     shell: &str,
-    mut input: Input<'_>,
+    input: Input<'_>,
     out: &mut dyn Write,
 ) -> i32 {
-    let mut yes = false;
-    for a in args {
-        if a != "--yes" {
-            eprintln!("usage: cryopod setup [--yes]");
-            return 2;
-        }
-        yes = true;
-    }
+    let Some(yes) = parse_setup_args(args) else {
+        eprintln!("usage: cryopod setup [--yes]");
+        return 2;
+    };
     let name = Path::new(shell)
         .file_name()
         .and_then(|n| n.to_str())
@@ -209,9 +250,15 @@ fn setup_run(
         let _ = writeln!(out, r#"Or, in a POSIX shell: eval "$(cryopod alias)""#);
         return 0;
     };
+    let input = if yes { Input::Yes } else { input };
+    add_block(&files, name, input, out)
+}
+
+/// Adds the block to each file, asking first unless the input says `Yes`. Returns the exit code.
+fn add_block(files: &[PathBuf], name: &str, mut input: Input<'_>, out: &mut dyn Write) -> i32 {
     for f in files {
         let shown = f.display();
-        let old = match read_rc(&f) {
+        let old = match read_rc(f) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("cryopod: {shown}: {e}; nothing written");
@@ -223,7 +270,13 @@ fn setup_run(
             continue;
         }
         let _ = writeln!(out, "Add this to {shown}:\n\n{}", block_text(name));
-        for (n, line) in own_aliases(&old) {
+        // the PowerShell block has no alias lines to compare against
+        let notes = if name == "powershell" {
+            Vec::new()
+        } else {
+            own_aliases(&old)
+        };
+        for (n, line) in notes {
             let _ = writeln!(
                 out,
                 "Note: {shown} already has its own alias for {n}: {line}\n\
@@ -231,21 +284,24 @@ fn setup_run(
                  alias {n}='cryopod run {n} <your flags>'\n"
             );
         }
-        if !yes {
-            let Input::Terminal(r) = &mut input else {
+        match &mut input {
+            Input::Yes => {}
+            Input::Piped => {
                 let _ = writeln!(
                     out,
                     "Not a terminal, so nothing was written. Add it by hand, or run: cryopod setup --yes"
                 );
                 continue;
-            };
-            let _ = write!(out, "Add it? [y/N] ");
-            let _ = out.flush();
-            let mut ans = String::new();
-            let _ = r.read_line(&mut ans);
-            if !matches!(ans.trim().to_lowercase().as_str(), "y" | "yes") {
-                let _ = writeln!(out, "Nothing written.");
-                continue;
+            }
+            Input::Terminal(r) => {
+                let _ = write!(out, "Add it? [y/N] ");
+                let _ = out.flush();
+                let mut ans = String::new();
+                let _ = r.read_line(&mut ans);
+                if !matches!(ans.trim().to_lowercase().as_str(), "y" | "yes") {
+                    let _ = writeln!(out, "Nothing written.");
+                    continue;
+                }
             }
         }
         let mut data = old;
@@ -253,7 +309,7 @@ fn setup_run(
             data.push(b'\n');
         }
         data.extend_from_slice(block_text(name).as_bytes());
-        if let Err(e) = write_through(&f, &data) {
+        if let Err(e) = write_through(f, &data) {
             eprintln!("cryopod: {e}");
             return 1;
         }
@@ -278,6 +334,7 @@ fn read_rc(f: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
+#[cfg(unix)]
 pub(super) fn uninstall(args: &[String]) -> i32 {
     if !args.is_empty() {
         eprintln!("usage: cryopod uninstall");
@@ -287,22 +344,30 @@ pub(super) fn uninstall(args: &[String]) -> i32 {
         eprintln!("cryopod: $HOME is not defined");
         return 1;
     };
-    uninstall_run(&home, &mut io::stdout().lock())
+    uninstall_run(&unix_rc_files(&home), &mut io::stdout().lock())
 }
 
-/// Strips the marker block from every known rc file, touching nothing else.
-fn uninstall_run(home: &Path, out: &mut dyn Write) -> i32 {
-    let (mut found, mut code) = (false, 0);
-    for f in [
+/// The rc files `uninstall` checks, in the order it reports them.
+#[cfg(any(unix, test))]
+fn unix_rc_files(home: &Path) -> Vec<PathBuf> {
+    [
         ".zshrc",
         ".bashrc",
         ".bash_profile",
         ".bash_login",
         ".profile",
         ".config/fish/config.fish",
-    ] {
-        let f = home.join(f);
-        let Ok(b) = fs::read(&f) else { continue };
+    ]
+    .iter()
+    .map(|f| home.join(f))
+    .collect()
+}
+
+/// Strips the marker block from each file, touching nothing else.
+fn uninstall_run(files: &[PathBuf], out: &mut dyn Write) -> i32 {
+    let (mut found, mut code) = (false, 0);
+    for f in files {
+        let Ok(b) = fs::read(f) else { continue };
         if !has_block(&b) {
             continue;
         }
@@ -327,7 +392,7 @@ fn uninstall_run(home: &Path, out: &mut dyn Write) -> i32 {
             code = 1;
             continue;
         }
-        if let Err(e) = write_through(&f, &keep) {
+        if let Err(e) = write_through(f, &keep) {
             eprintln!("cryopod: {e}");
             code = 1;
             continue;
@@ -338,6 +403,99 @@ fn uninstall_run(home: &Path, out: &mut dyn Write) -> i32 {
         let _ = writeln!(out, "no cryopod block found. Nothing to remove.");
     }
     code
+}
+
+/// Windows: `setup` and `uninstall` act on the PowerShell profile files.
+#[cfg(windows)]
+pub(super) fn setup(args: &[String]) -> i32 {
+    let Some(yes) = parse_setup_args(args) else {
+        eprintln!("usage: cryopod setup [--yes]");
+        return 2;
+    };
+    let (files, policy) = match ps_profiles() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("cryopod: {e}");
+            return 1;
+        }
+    };
+    let mut lock = io::stdin().lock();
+    let input = if yes {
+        Input::Yes
+    } else if io::stdin().is_terminal() {
+        Input::Terminal(&mut lock)
+    } else {
+        Input::Piped
+    };
+    let mut out = io::stdout().lock();
+    let code = add_block(&files, "powershell", input, &mut out);
+    let policy = policy.trim();
+    if code == 0
+        && ["restricted", "allsigned"]
+            .iter()
+            .any(|p| policy.eq_ignore_ascii_case(p))
+    {
+        let _ = writeln!(
+            out,
+            "PowerShell blocks profile scripts here (execution policy: {policy}). To allow them for your account, run:\n  Set-ExecutionPolicy -Scope CurrentUser RemoteSigned"
+        );
+    }
+    code
+}
+
+#[cfg(windows)]
+pub(super) fn uninstall(args: &[String]) -> i32 {
+    if !args.is_empty() {
+        eprintln!("usage: cryopod uninstall");
+        return 2;
+    }
+    match ps_profiles() {
+        Ok((files, _)) => uninstall_run(&files, &mut io::stdout().lock()),
+        Err(e) => {
+            eprintln!("cryopod: {e}");
+            1
+        }
+    }
+}
+
+/// The PowerShell profile paths (Windows PowerShell, and pwsh if installed) and the execution policy.
+#[cfg(windows)]
+fn ps_profiles() -> Result<(Vec<PathBuf>, String), String> {
+    let (profile, policy) = ps_query("powershell.exe")?;
+    let mut files = vec![PathBuf::from(profile)];
+    if look_path("pwsh").is_some() {
+        let pwsh = PathBuf::from(ps_query("pwsh")?.0);
+        if !files.contains(&pwsh) {
+            files.push(pwsh);
+        }
+    }
+    Ok((files, policy))
+}
+
+/// Runs `exe` to print `$PROFILE` (line 1) and the execution policy (line 2).
+#[cfg(windows)]
+fn ps_query(exe: &str) -> Result<(String, String), String> {
+    let out = Command::new(exe)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$PROFILE; Get-ExecutionPolicy",
+        ])
+        .output()
+        .map_err(|e| format!("cannot run {exe}: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().map(str::trim);
+    match lines.next() {
+        Some(profile) if !profile.is_empty() => Ok((
+            profile.to_owned(),
+            lines.next().unwrap_or_default().to_owned(),
+        )),
+        _ => Err(format!(
+            "{exe} printed no profile path: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+    }
 }
 
 /// The line without its trailing `\r` and `\n` characters.
@@ -351,9 +509,12 @@ fn trim_eol(l: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::ffi::OsStr;
     use std::io::Cursor;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
+    #[cfg(unix)]
     use std::process::Command;
 
     use super::*;
@@ -378,10 +539,11 @@ mod tests {
 
     fn uninstall(home: &Path) -> (i32, String) {
         let mut out = Vec::new();
-        let code = uninstall_run(home, &mut out);
+        let code = uninstall_run(&unix_rc_files(home), &mut out);
         (code, String::from_utf8(out).expect("utf-8"))
     }
 
+    #[cfg(unix)]
     #[test]
     fn setup_asks_and_writes() {
         let home = TempDir::new();
@@ -452,6 +614,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn setup_through_symlink() {
         let home = TempDir::new();
@@ -478,6 +641,7 @@ mod tests {
     }
 
     /// An rc file that exists but cannot be read must not be replaced by the block alone.
+    #[cfg(unix)]
     #[test]
     fn setup_refuses_an_unreadable_rc() {
         let home = TempDir::new();
@@ -491,6 +655,7 @@ mod tests {
     }
 
     /// A symlink to a missing file is left alone, not replaced by a regular file.
+    #[cfg(unix)]
     #[test]
     fn setup_refuses_a_dangling_symlink_rc() {
         let home = TempDir::new();
@@ -600,6 +765,7 @@ mod tests {
         assert!(code == 0 && out.contains("no cryopod block"), "{out}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn alias_only_installed_agents() {
         let bin = TempDir::new();
@@ -646,6 +812,7 @@ mod tests {
     }
 
     /// With cryopod not on PATH the block must leave `$?` at 0, so a prompt shows no error.
+    #[cfg(unix)] // runs /bin/sh; Windows uses the PowerShell block
     #[test]
     fn block_keeps_status_zero_without_cryopod() {
         let script = format!("PATH=/nonexistent; {}echo \"status=$?\"", block_text("zsh"));
@@ -665,5 +832,74 @@ mod tests {
         fs::write(&rc, &text).expect("write");
         assert_eq!(uninstall(home.path()).0, 1);
         assert_eq!(read(&rc), text);
+    }
+
+    /// A runnable file named `name` in `dir`, as `look_path_in` finds it on this platform.
+    fn fake_agent(dir: &Path, name: &str) {
+        #[cfg(unix)]
+        {
+            let p = dir.join(name);
+            fs::write(&p, "#!/bin/sh\n").expect("write");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        #[cfg(windows)]
+        fs::write(dir.join(format!("{name}.exe")), "").expect("write");
+    }
+
+    #[test]
+    fn alias_powershell_defines_functions() {
+        let bin = TempDir::new();
+        fake_agent(bin.path(), "codex");
+        let mut out = Vec::new();
+        let code = alias_run(
+            &["--powershell".to_owned()],
+            Some(bin.path().as_os_str()),
+            &mut out,
+        );
+        assert_eq!(code, 0);
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            "function codex { cryopod run codex @args }\n"
+        );
+    }
+
+    #[test]
+    fn block_text_powershell_line() {
+        assert_eq!(
+            block_text("powershell").lines().collect::<Vec<_>>(),
+            [
+                START_MARKER,
+                "if (Get-Command cryopod -CommandType Application -ErrorAction SilentlyContinue) { cryopod alias --powershell | Out-String | Invoke-Expression }",
+                END_MARKER,
+            ]
+        );
+    }
+
+    /// A profile in a folder that does not exist yet gets the block once. Uninstall keeps the
+    /// other lines, including CRLF ones.
+    #[test]
+    fn profile_block_added_once_and_removed() {
+        let home = TempDir::new();
+        let profile = home
+            .path()
+            .join("Documents")
+            .join("PowerShell")
+            .join("profile.ps1");
+        let files = [profile.clone()];
+        assert_eq!(
+            add_block(&files, "powershell", Input::Yes, &mut Vec::new()),
+            0
+        );
+        assert_eq!(read(&profile), block_text("powershell"));
+        let mut out = Vec::new();
+        assert_eq!(add_block(&files, "powershell", Input::Yes, &mut out), 0);
+        assert!(String::from_utf8_lossy(&out).contains("already set up"));
+        assert_eq!(read(&profile), block_text("powershell"), "added twice");
+
+        fs::write(&profile, "a\r\nb\r\n").expect("write");
+        add_block(&files, "powershell", Input::Yes, &mut Vec::new());
+        assert!(read(&profile).starts_with("a\r\nb\r\n"), "CRLF lost");
+        assert_eq!(uninstall_run(&files, &mut Vec::new()), 0);
+        assert_eq!(read(&profile), "a\r\nb\r\n");
     }
 }
