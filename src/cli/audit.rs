@@ -79,7 +79,10 @@ pub(super) fn audit(args: &[String]) -> i32 {
     let rows = scan(&t, &frozen, &under_pod_windows, &|_| String::new());
     let frozen_pods = frozen.iter().filter(|&&id| t.get(id).is_some()).count();
     if !as_json {
-        out(&render(&rows, frozen_pods));
+        let text = render(&rows, frozen_pods);
+        #[cfg(target_os = "macos")]
+        let text = format!("{text}{}", spotlight_note(&rows));
+        out(&text);
         return 0;
     }
     let (total_mb, outside_count, outside_mb) = totals(&rows);
@@ -233,6 +236,104 @@ fn size(mb: u64) -> String {
     format!("{}.{} GB", tenths / 10, tenths % 10)
 }
 
+/// macOS: the processes that make up Spotlight's indexing, matched by executable basename.
+#[cfg(target_os = "macos")]
+const SPOTLIGHT: [&str; 5] = [
+    "mds",
+    "mds_stores",
+    "mdworker",
+    "mdworker_shared",
+    "corespotlightd",
+];
+
+/// macOS: total %CPU of the Spotlight processes in `ps -Ao pcpu=,comm=` output. Each line is a
+/// CPU figure, then the executable path (which may hold spaces). Bad lines are skipped.
+#[cfg(target_os = "macos")]
+fn spotlight_cpu(ps_output: &str) -> f64 {
+    ps_output
+        .lines()
+        .filter_map(|line| line.trim().split_once(char::is_whitespace))
+        .filter(|(_, comm)| {
+            std::path::Path::new(comm.trim())
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| SPOTLIGHT.contains(&n))
+        })
+        .filter_map(|(cpu, _)| cpu.parse::<f64>().ok())
+        .filter(|cpu| cpu.is_finite())
+        .sum()
+}
+
+/// macOS: runs `ps` once. `None` if `ps` cannot start or exits with an error, so no hint shows.
+#[cfg(target_os = "macos")]
+fn spotlight_cpu_now() -> Option<f64> {
+    let ran = std::process::Command::new("ps")
+        .args(["-Ao", "pcpu=,comm="])
+        .output()
+        .ok()?;
+    ran.status
+        .success()
+        .then(|| spotlight_cpu(&String::from_utf8_lossy(&ran.stdout)))
+}
+
+/// macOS: the longest common parent of `folders`, shown with `home` as `~`. `None` when there
+/// are no folders, when the shared part is `/` or `home` itself, or when nothing is shared. One
+/// folder gives itself.
+#[cfg(target_os = "macos")]
+fn common_folder(folders: &[&str], home: &str) -> Option<String> {
+    let mut parts = folders
+        .iter()
+        .map(|f| std::path::Path::new(f).components().collect::<Vec<_>>());
+    let first = parts.next()?;
+    let shared = parts.fold(first, |acc, p| {
+        let n = acc.iter().zip(&p).take_while(|(a, b)| a == b).count();
+        acc.into_iter().take(n).collect()
+    });
+    let common: std::path::PathBuf = shared.into_iter().collect();
+    let home = std::path::Path::new(home);
+    if common.as_os_str().is_empty()
+        || common.as_path() == std::path::Path::new("/")
+        || common.as_path() == home
+    {
+        return None;
+    }
+    match common.strip_prefix(home) {
+        Ok(rest) if !home.as_os_str().is_empty() => Some(format!("~/{}", rest.display())),
+        _ => Some(common.display().to_string()),
+    }
+}
+
+/// macOS: the hint sentence when Spotlight uses at least 50% CPU, else `None`. `folder` is the
+/// display form from [`common_folder`]; `None` there reads as `your code folder`.
+#[cfg(target_os = "macos")]
+fn spotlight_hint(cpu: f64, folder: Option<String>) -> Option<String> {
+    if cpu < 50.0 {
+        return None;
+    }
+    let folder = folder.unwrap_or_else(|| "your code folder".to_owned());
+    Some(format!(
+        "Spotlight is using {cpu:.0}% CPU right now. If your agents write many files, stop it indexing them: System Settings > Spotlight > Search Privacy, then add {folder}."
+    ))
+}
+
+/// macOS: the hint as a full line for the human output, or "" when it does not apply. Runs `ps`
+/// only when there is at least one agent row.
+#[cfg(target_os = "macos")]
+fn spotlight_note(rows: &[Row]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let folders: Vec<&str> = rows
+        .iter()
+        .map(|r| r.folder.as_str())
+        .filter(|f| !f.is_empty())
+        .collect();
+    let home = std::env::var("HOME").unwrap_or_default();
+    spotlight_cpu_now()
+        .and_then(|cpu| spotlight_hint(cpu, common_folder(&folders, &home)))
+        .map_or_else(String::new, |hint| format!("{hint}\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +471,91 @@ mod tests {
         assert_eq!(size(1024), "1.0 GB", "one GB");
         assert_eq!(size(2458), "2.4 GB", "rounds to tenths");
         assert_eq!(size(2509), "2.5 GB", "rounds half up");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn spotlight_cpu_sums_only_spotlight_processes() {
+        let ps = [
+            "  12.5 /System/Library/Frameworks/Metadata.framework/Support/mds_stores",
+            "   4.0 /usr/libexec/mdworker_shared",
+            "   9.0 /usr/bin/mdsx",
+            "   1.0 /usr/bin/mds_helper",
+            "   2.0 /Applications/My App/corespotlightd",
+            "   0.5 mds",
+            "   NaN /usr/libexec/mdworker",
+            "   bad /usr/libexec/mdworker",
+            "   3.0",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(
+            spotlight_cpu(&ps),
+            19.0,
+            "only the five Spotlight names count; bad and NaN lines are skipped"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn common_folder_is_the_longest_shared_parent() {
+        let home = "/Users/me";
+        let shared = |folders: &[&str], home| common_folder(folders, home);
+        assert_eq!(
+            shared(&["/Users/me/Code/a", "/Users/me/Code/b"], home).as_deref(),
+            Some("~/Code"),
+            "siblings share their parent"
+        );
+        assert_eq!(
+            shared(&["/Users/me/Code/a", "/Users/me/Code/ab"], home).as_deref(),
+            Some("~/Code"),
+            "a name that starts the same is not a shared folder"
+        );
+        assert_eq!(
+            shared(&["/Users/me/Code/a"], home).as_deref(),
+            Some("~/Code/a"),
+            "one folder gives that folder"
+        );
+        assert_eq!(
+            shared(&["/Users/me/a", "/Users/me/b"], home).as_deref(),
+            None,
+            "only HOME shared gives no folder"
+        );
+        assert_eq!(shared(&[], home).as_deref(), None, "no folders");
+        assert_eq!(
+            shared(&["/a", "/b"], home).as_deref(),
+            None,
+            "only / shared"
+        );
+        assert_eq!(
+            shared(&["/Volumes/x/a", "/Volumes/x/b"], home).as_deref(),
+            Some("/Volumes/x"),
+            "outside HOME keeps its full path"
+        );
+        assert_eq!(
+            shared(&["/w/app"], "").as_deref(),
+            Some("/w/app"),
+            "an empty HOME is not replaced"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn hint_shows_from_fifty_percent_only() {
+        assert!(
+            spotlight_hint(49.9, Some("~/Code".into())).is_none(),
+            "under 50: no hint"
+        );
+        assert_eq!(
+            spotlight_hint(50.0, Some("~/Code".into())).as_deref(),
+            Some("Spotlight is using 50% CPU right now. If your agents write many files, stop it indexing them: System Settings > Spotlight > Search Privacy, then add ~/Code."),
+            "at 50 with a folder"
+        );
+        assert!(
+            spotlight_hint(73.6, None).is_some_and(
+                |h| h.contains("is using 74% CPU") && h.ends_with("add your code folder.")
+            ),
+            "rounds to a whole number; no common folder says your code folder"
+        );
     }
 }

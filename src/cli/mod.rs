@@ -13,6 +13,7 @@ mod pin;
 mod run;
 mod setup;
 mod status;
+mod update;
 
 use std::env;
 use std::ffi::OsStr;
@@ -83,6 +84,8 @@ pub(crate) fn main(args: &[String]) -> i32 {
         "alias" => setup::alias(rest),
         "setup" => setup::setup(rest),
         "uninstall" => setup::uninstall(rest),
+        // hidden: the detached update check (see update.rs); not in USAGE
+        "__update-check" => update::check(rest),
         "version" | "--version" | "-V" => {
             // A closed stdout is not worth a panic (and an abort) here.
             let _ = writeln!(io::stdout(), "cryopod {VERSION}");

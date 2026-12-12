@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use time::OffsetDateTime;
 
 use super::pause::describe;
-use super::{base_name, first_chars, out};
+use super::{base_name, first_chars, out, update};
 use crate::pod::safety::ago;
 use crate::state::{self, Pod};
 
@@ -35,6 +35,9 @@ pub(super) fn list(args: &[String]) -> i32 {
     let ps = state::pause_state();
     if ps.is_paused() {
         out(&format!("Auto-freeze is {}.\n", describe(ps, now)));
+    }
+    if let Some(line) = update::notice() {
+        eprintln!("{line}");
     }
     0
 }

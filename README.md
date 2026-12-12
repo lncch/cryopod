@@ -43,9 +43,18 @@ No brew? Use `curl -fsSL https://raw.githubusercontent.com/lncch/cryopod/main/in
 or a binary from [Releases](https://github.com/lncch/cryopod/releases) (macOS needs
 `xattr -d com.apple.quarantine ./cryopod` for a browser download).
 
-**Windows (preview).** Download `cryopod_<version>_windows_amd64.zip` from
-[Releases](https://github.com/lncch/cryopod/releases), put `cryopod.exe` in a folder on your PATH,
-and start agents with `cryopod run claude`. `cryopod setup` adds a `claude` function to your PowerShell profile. herdr/tmux adopt does not work on Windows yet. Tested with Claude Code in Windows Terminal on Windows 11.
+**Windows (preview).** Install with [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add cryopod https://github.com/lncch/cryopod
+scoop install cryopod
+cryopod setup
+```
+
+Update later with `scoop update cryopod`. No Scoop? Put `cryopod.exe` from the
+`cryopod_<version>_windows_amd64.zip` on [Releases](https://github.com/lncch/cryopod/releases)
+in a folder on your PATH. `cryopod setup` adds a `claude` function to your PowerShell profile.
+herdr/tmux adopt does not work on Windows yet. Tested with Claude Code in Windows Terminal on Windows 11.
 
 ## Use
 
@@ -63,6 +72,8 @@ cryopod pin 4821            # keep one pod awake
 
 `cryopod help` lists the rest: `status`, `close`, `prune`, `forget`, `config` and `adopt`
 (moves agents already running in tmux panes under cryopod).
+
+cryopod checks GitHub for a new version once a day and prints one line in `list` or `status`; set `CRYOPOD_NO_UPDATE_CHECK=1` to turn that off.
 
 `cryopod list` looks like this:
 

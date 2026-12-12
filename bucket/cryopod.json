@@ -1,0 +1,24 @@
+{
+    "version": "0.7.1",
+    "description": "Freeze idle AI coding agent sessions to free memory, thaw them later with the same chat",
+    "homepage": "https://github.com/lncch/cryopod",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/lncch/cryopod/releases/download/v0.7.1/cryopod_0.7.1_windows_amd64.zip",
+            "hash": "a7cfab3ee0490df3611621f5c2ebd61e0c8095ea0a359346dd90b1aec9f710f2"
+        }
+    },
+    "bin": "cryopod.exe",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/lncch/cryopod/releases/download/v$version/cryopod_$version_windows_amd64.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/checksums.txt"
+        }
+    }
+}

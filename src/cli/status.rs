@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::out;
 use super::pause::describe;
+use super::update;
 use crate::config;
 use crate::state::{self, PauseState, Pod};
 
@@ -60,6 +61,9 @@ pub(super) fn status(args: &[String]) -> i32 {
         return 0;
     }
     out(&render(&sum));
+    if let Some(line) = update::notice() {
+        eprintln!("{line}");
+    }
     0
 }
 
