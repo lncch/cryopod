@@ -1,0 +1,16 @@
+pkgbase = cryopod-bin
+	pkgdesc = Freeze idle AI coding agent sessions to free memory, thaw them later with the same chat
+	pkgver = 0.7.3
+	pkgrel = 1
+	url = https://github.com/lncch/cryopod
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	provides = cryopod
+	conflicts = cryopod
+	source_x86_64 = https://github.com/lncch/cryopod/releases/download/v0.7.3/cryopod_0.7.3_linux_amd64.tar.gz
+	sha256sums_x86_64 = c6a29f3b72711948963e80baebca4034ce893c8db2b39f16eace71df4d3acf69
+	source_aarch64 = https://github.com/lncch/cryopod/releases/download/v0.7.3/cryopod_0.7.3_linux_arm64.tar.gz
+	sha256sums_aarch64 = f8930489c4c684b8267902340a735d467101793b4d9778571ff5810dad8cc67d
+
+pkgname = cryopod-bin
