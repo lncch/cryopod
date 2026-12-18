@@ -21,7 +21,7 @@ cryopod works like sleeping tabs in a browser. It stops an idle agent and frees 
 the tab stays open. Press any key and the agent comes back in the same chat. Nothing is
 deleted, because every agent already saves its chat to disk.
 
-It works with 16 coding agents ([list](#supported-agents)) on macOS and Linux, with a Windows preview. Each pod uses
+It works with 17 coding agents ([list](#supported-agents)) on macOS and Linux, with a Windows preview. Each pod uses
 about 2.4 MB.
 
 ## Install
@@ -132,7 +132,7 @@ prompt again.
 
 | Status | Agents |
 |---|---|
-| Tested live on macOS | Claude Code, Codex, Gemini CLI, opencode, Hermes, Kimi Code |
+| Tested live on macOS | Claude Code, Codex, Gemini CLI, opencode, Hermes, Kimi Code, Antigravity CLI (agy) |
 | Tested against sample data only | Grok Build, Qwen Code, Kilo Code, Crush, Copilot CLI, Cursor Agent, Goose, Droid, Auggie, OpenHands |
 
 Live means a real session froze, freed its memory and came back in the same chat, in tmux,

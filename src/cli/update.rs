@@ -128,13 +128,17 @@ fn dotted(v: &str) -> Option<Vec<u64>> {
     v.split('.').map(|p| p.parse::<u64>().ok()).collect()
 }
 
-/// The update command for a binary at `exe_path`: Homebrew, Scoop, or the release page.
+/// The update command for a binary at `exe_path`: Homebrew, Scoop, winget, cargo, or the release page.
 fn install_hint(exe_path: &str) -> &'static str {
     let p = exe_path.to_lowercase().replace('\\', "/");
     if p.contains("/cellar/") || p.contains("/homebrew/") || p.contains("/linuxbrew/") {
         "brew upgrade cryopod"
     } else if p.contains("/scoop/") {
         "scoop update cryopod"
+    } else if p.contains("/winget/") {
+        "winget upgrade lncch.cryopod"
+    } else if p.contains("/.cargo/bin/") {
+        "cargo install cryopod"
     } else {
         RELEASES_URL
     }
@@ -216,6 +220,14 @@ mod tests {
             "brew upgrade cryopod"
         );
         assert_eq!(install_hint("/usr/local/bin/cryopod"), RELEASES_URL);
+        assert_eq!(
+            install_hint("/Users/x/.cargo/bin/cryopod"),
+            "cargo install cryopod"
+        );
+        assert_eq!(
+            install_hint(r"C:\Users\x\AppData\Local\Microsoft\WinGet\Links\cryopod.exe"),
+            "winget upgrade lncch.cryopod"
+        );
         assert_eq!(
             install_hint(r"C:\Users\x\scoop\apps\cryopod\current\cryopod.exe"),
             "scoop update cryopod"

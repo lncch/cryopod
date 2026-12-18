@@ -2,6 +2,7 @@
 //! busy, and builds the resume command. A wrong session id thaws the user into the wrong chat,
 //! so when two sessions could be the pod's, the adapters refuse to guess.
 
+mod agy;
 mod auggie;
 mod claude;
 mod codex;
@@ -245,7 +246,7 @@ pub(crate) trait Agent: Send + Sync {
     }
 }
 
-pub(crate) fn names() -> [&'static str; 16] {
+pub(crate) fn names() -> [&'static str; 17] {
     [
         "claude",
         "codex",
@@ -263,6 +264,7 @@ pub(crate) fn names() -> [&'static str; 16] {
         "droid",
         "auggie",
         "openhands",
+        "agy",
     ]
 }
 
@@ -285,6 +287,7 @@ pub(crate) fn new(name: &str, bin: &Path, state_dir: &Path) -> Option<Box<dyn Ag
         "droid" => Box::new(droid::Droid::new(bin, state_dir)),
         "auggie" => Box::new(auggie::Auggie::new(bin, state_dir)),
         "openhands" => Box::new(openhands::OpenHands::new(bin, state_dir)),
+        "agy" => Box::new(agy::Agy::new(bin, state_dir)),
         _ => return None,
     })
 }

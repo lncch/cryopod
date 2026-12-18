@@ -22,6 +22,7 @@ sessions could be the pod's, cryopod refuses to freeze.
 | droid | `~/.factory/sessions/<folder>/<id>.jsonl` (born time: the file's birth time) | `droid <opts> --resume <id>` |
 | auggie | `~/.augment/sessions-v2/--<git root>--/<id>.jsonl` | `auggie <opts> --session <id>` |
 | openhands | `~/.openhands/conversations/<id>/base_state.json` and `events/` | `openhands <opts> --resume <id>` |
+| agy | the pod's own log `~/.gemini/antigravity-cli/log/cli-*.log` (first line names its pid; "Streaming conversation <id>"); title from `history.jsonl` | `agy <opts> --conversation <id>` |
 
 On a thaw, codex also gets `-c check_for_update_on_startup=false` and opencode gets
 `OPENCODE_DISABLE_AUTOUPDATE=1`: their update screens would otherwise eat the key that thaws
@@ -43,7 +44,7 @@ project, so there "folder" means the project, and a pod anywhere in it counts.
 
 ## Agents that write a session on the first prompt
 
-Crush, auggie and openhands write a session only after the first prompt. Until you press Enter
+Crush, auggie and openhands write a session only after the first prompt. agy does too, but its log names the pod's own process, so cryopod waits for that instead. Until you press Enter
 on a line you typed something into (or a key cryopod cannot read, like a keypad Enter), cryopod
 takes no new session for the pod; after that, only sessions born after your first key. A
 session born before that key is another run's (a script's `crush run`) and is never taken; one
@@ -52,7 +53,7 @@ Enter and terminal replies open nothing.
 
 ## Chat switches inside one run
 
-Crush, cursor-agent, goose, droid, auggie and openhands can switch chats inside one run
+Crush, cursor-agent, goose, droid, auggie, openhands and agy can switch chats inside one run
 (`/new`, and except for goose `/resume` or `/fork`). cryopod refuses when it sees that: a
 second new session, an older session written since the pod started, or a new forked session.
 A switch to an older chat that writes nothing to it is not seen; the thaw then reopens the
