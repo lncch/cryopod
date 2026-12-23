@@ -33,7 +33,8 @@ pub(crate) struct Proc {
 #[derive(Debug, Default)]
 pub(crate) struct Table(HashMap<i32, Proc>);
 
-const SHELLS: [&str; 5] = ["bash", "zsh", "sh", "fish", "dash"];
+/// `cmd` is left out: it launches the agent itself on Windows and lives as long.
+const SHELLS: [&str; 7] = ["bash", "zsh", "sh", "fish", "dash", "powershell", "pwsh"];
 
 /// Lists every process with one `ps` call.
 pub(crate) fn snapshot() -> io::Result<Table> {
@@ -262,6 +263,26 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_powershell_command_counts_as_a_busy_shell() {
+        let row = |pid, ppid, comm: &str| Proc {
+            pid,
+            ppid,
+            uid: 0,
+            rss_kb: 0,
+            elapsed: Duration::from_secs(60),
+            comm: comm.to_owned(),
+            args: String::new(),
+        };
+        for comm in ["powershell", "pwsh"] {
+            let t = Table(HashMap::from([
+                (1, row(1, 0, "claude")),
+                (2, row(2, 1, comm)),
+            ]));
+            assert_eq!(t.busy_shells(1, Duration::from_secs(5)), [2], "{comm}");
+        }
+    }
     #[cfg(unix)]
     use crate::testutil::{copy_exe, Group, TempDir};
     use std::collections::HashSet;

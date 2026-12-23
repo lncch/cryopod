@@ -161,6 +161,26 @@ fn claude_idle_and_empty_transcript() {
     assert!(info.empty && !info.busy && info.busy_known, "{info:?}");
 }
 
+/// `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`: prompts were sent, but no transcript is on disk.
+#[test]
+fn claude_prompted_without_a_transcript_pins() {
+    let home = TempDir::new();
+    write(
+        home.path().join("sessions/7.json"),
+        &json!({"pid": 7, "sessionId": "s-2", "status": "idle", "promptedAt": 1_700_000_000_000_u64})
+            .to_string(),
+    );
+    let p = PodView {
+        child: 7,
+        ..pod(Some(home.path()))
+    };
+    let info = find(&claude(), &p).unwrap();
+    assert!(info.pinned && !info.pinned_why.is_empty(), "{info:?}");
+    write(home.path().join("projects/x/s-2.jsonl"), "");
+    let info = find(&claude(), &p).unwrap();
+    assert!(!info.pinned && !info.empty, "saved: {info:?}");
+}
+
 #[test]
 fn claude_remote_control_pins() {
     let home = TempDir::new();

@@ -334,13 +334,7 @@ impl Loop {
                     // Not freeze_pending(): at the lapse it would send held keys to the
                     // agent that just exited. The keys were held, so the freeze still holds.
                     if let Some(p) = self.pending.take() {
-                        let chat = self.finish_freeze(p.info, p.mb);
-                        // keys typed while it exited are wake keys, as on the frozen screen,
-                        // unless the chat they answer is gone: then the screen says so first
-                        let held = mem::take(&mut self.queue);
-                        if !held.is_empty() && chat == Chat::Saved {
-                            let _ = self.thaw(held);
-                        }
+                        self.finish_slow_freeze(p);
                         continue;
                     }
                     if self.resume_failed() {
@@ -745,6 +739,20 @@ impl Loop {
         }
         self.drawn_at = Some(Instant::now());
         chat
+    }
+
+    /// The agent exited while a freeze waited for it. Keys typed meanwhile are wake keys, as on
+    /// the frozen screen, unless the chat they answer is gone: then the screen says so first.
+    fn finish_slow_freeze(&mut self, p: Pending) {
+        let chat = self.finish_freeze(p.info, p.mb);
+        let held = mem::take(&mut self.queue);
+        let focused = self.set.cfg.wake_on_focus && contains(&held, FOCUS_IN);
+        // a terminal's own reports are not keys, as in key()
+        let held = split_replies(&held).1;
+        let woken = focused || !to_legacy(&held).is_empty();
+        if woken && chat == Chat::Saved {
+            let _ = self.thaw(held);
+        }
     }
 
     /// Resumes the session; keys are delivered once the agent is ready.

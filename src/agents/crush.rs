@@ -71,7 +71,9 @@ impl Agent for Crush {
 
     fn find(&self, pod: &PodView) -> Result<Option<Info>, FindError> {
         // another data dir or folder: a store cryopod does not look in
-        let moved = env::var_os("CRUSH_DATA_DIR").is_some_and(|v| !v.is_empty());
+        // (`--clean` uses a temporary one, which crush deletes on exit)
+        let moved = has_flag(&pod.args, &["--clean"])
+            || env::var_os("CRUSH_DATA_DIR").is_some_and(|v| !v.is_empty());
         if moved || has_flag(&pod.args, elsewhere_flags("crush")) {
             return Ok(None);
         }

@@ -47,6 +47,10 @@ struct PidFile {
     #[serde(rename = "updatedAt")]
     #[serde(deserialize_with = "null_as_default")]
     updated_at: f64,
+    /// When the last prompt was sent; absent before the first one.
+    #[serde(rename = "promptedAt")]
+    #[serde(deserialize_with = "null_as_default")]
+    prompted_at: f64,
     /// Set while Remote Control is on.
     #[serde(rename = "bridgeSessionId")]
     #[serde(deserialize_with = "null_as_default")]
@@ -93,6 +97,12 @@ impl Agent for Claude {
             empty: logs.is_empty(),
             ..Info::default()
         };
+        // CLAUDE_CODE_SKIP_PROMPT_HISTORY: a chat with nothing on disk to resume
+        if logs.is_empty() && d.prompted_at > 0.0 {
+            info.pinned = true;
+            "Claude has not saved this chat to disk, so a freeze would lose it"
+                .clone_into(&mut info.pinned_why);
+        }
         if !d.bridge.is_empty() {
             info.pinned = true;
             "Remote Control is on (a phone or browser may be attached); run /remote-control and disconnect first".clone_into(&mut info.pinned_why);

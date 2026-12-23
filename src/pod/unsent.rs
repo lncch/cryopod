@@ -24,6 +24,14 @@ enum State {
     Mouse,
 }
 
+/// A draft put aside with Ctrl+S.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stash {
+    Empty,
+    /// The agent still holds it.
+    Held,
+}
+
 /// Unsent typed text. Feed it every raw stdin chunk.
 #[derive(Debug)]
 pub(crate) struct Unsent {
@@ -36,6 +44,11 @@ pub(crate) struct Unsent {
     /// Bytes seen in the current string.
     str_len: usize,
     line: Vec<u8>,
+    /// The last byte typed past `MAX_LINE`, where `line` stops recording.
+    over: Option<u8>,
+    stash: Stash,
+    /// The last ground byte: Ctrl+X starts a two-key command.
+    prev: u8,
     sent: Vec<String>,
     /// An edited line that still started like `/loop` or `/schedule` was submitted.
     maybe_schedule: bool,
@@ -60,6 +73,9 @@ impl Unsent {
             line_dirty: false,
             str_len: 0,
             line: Vec::new(),
+            over: None,
+            stash: Stash::Empty,
+            prev: 0,
             sent: Vec::new(),
             maybe_schedule: false,
             state: State::Ground,
@@ -76,6 +92,7 @@ impl Unsent {
     pub(crate) fn pending(&self) -> bool {
         self.count > 0
             || self.dirty
+            || self.stash == Stash::Held
             || matches!(
                 self.state,
                 State::Str | State::StrEsc | State::Csi | State::Mouse
@@ -86,10 +103,18 @@ impl Unsent {
     /// `take_sent`. A thaw calls it, so an Esc left open before a freeze cannot eat the first
     /// key after it.
     pub(crate) fn reset(&mut self) {
+        self.stash = Stash::Empty;
+        self.prev = 0;
+        self.clear();
+    }
+
+    /// The prompt is empty now; a stashed draft is not in it and stays.
+    fn clear(&mut self) {
         self.count = 0;
         self.dirty = false;
         self.line_dirty = false;
         self.line.clear();
+        self.over = None;
         self.state = State::Ground;
         self.params.clear();
         self.skip = 0;
@@ -154,9 +179,22 @@ impl Unsent {
 
     fn enter(&mut self) {
         // `\` then Enter adds a line in the prompt (Claude Code); it sends nothing.
-        if self.line.last() == Some(&b'\\') {
+        if self.over == Some(b'\\') {
+            self.over = Some(b'\n');
+            return;
+        }
+        if self.over.is_none() && self.line.last() == Some(&b'\\') {
             self.line.pop();
             self.add(b'\n');
+            return;
+        }
+        // The Enter may only take the highlighted file or emoji; the next one sends. A line that
+        // was sent anyway stays pending until then, the safe side.
+        if self.over.is_none() && ends_in_completion(&self.line) {
+            self.maybe_schedule |= looks_like_schedule(&self.line);
+            self.line.clear();
+            self.dirty = true;
+            self.line_dirty = true;
             return;
         }
         let line = if self.line_dirty {
@@ -168,7 +206,12 @@ impl Unsent {
             String::from_utf8_lossy(&self.line).into_owned()
         };
         self.sent.push(line);
-        self.reset();
+        self.clear();
+        if std::mem::replace(&mut self.stash, Stash::Empty) == Stash::Held {
+            // the agent puts the stashed draft back after a send
+            self.dirty = true;
+            self.line_dirty = true;
+        }
     }
 
     /// A line break typed into the prompt (Alt+Enter, Ctrl+J): text stays unsent.
@@ -179,6 +222,8 @@ impl Unsent {
 
     fn backspace(&mut self) {
         self.count = self.count.saturating_sub(1);
+        // the byte before it was not recorded
+        self.over = self.over.map(|_| 0);
         let n = self.line.len();
         // Drop the last UTF-8 character; bytes that are not one are dropped singly.
         let size = (1..=n.min(4))
@@ -276,6 +321,7 @@ impl Unsent {
     }
 
     fn ground(&mut self, c: u8) {
+        let after_ctrl_x = std::mem::replace(&mut self.prev, c) == 0x18;
         match c {
             b'\r' => return self.enter_key(),
             // Ctrl+J: a line break in the prompt, judged like an Enter for the gate
@@ -288,17 +334,31 @@ impl Unsent {
         }
         match c {
             0x1b => self.state = State::Esc,
-            0x03 => self.reset(),
+            0x03 => self.clear(),
+            // Ctrl+S puts the draft aside, or back into an empty prompt. After Ctrl+X it is
+            // another command.
+            0x13 if !after_ctrl_x && (self.count > 0 || self.dirty) => {
+                self.clear();
+                self.stash = Stash::Held;
+            }
+            0x13 if !after_ctrl_x && self.stash == Stash::Held => {
+                self.stash = Stash::Empty;
+                self.unknown();
+            }
             // Ctrl+U clears the cursor's line only: the whole draft just when it is one known
             // line with the cursor at its end.
-            0x15 if !self.dirty && !self.line.contains(&b'\n') && self.line.len() < MAX_LINE => {
-                self.reset();
+            0x15 if !self.dirty
+                && self.over.is_none()
+                && !self.line.contains(&b'\n')
+                && self.line.len() < MAX_LINE =>
+            {
+                self.clear();
             }
             0x7f | 0x08 => self.backspace(),
-            // Tab, history, paste, yank: unseen text. Cursor keys (Ctrl+A/B/E/F/P/N), edit
+            // Tab, history, paste, yank, external editor (Ctrl+G): unseen text. Cursor keys (Ctrl+A/B/E/F/P/N), edit
             // keys (Ctrl+D/K/T/W/_) and the other Ctrl+U: the text and cursor are not known.
-            0x09 | 0x12 | 0x16 | 0x19 | 0x01 | 0x02 | 0x04 | 0x05 | 0x06 | 0x0b | 0x0e | 0x10
-            | 0x14 | 0x15 | 0x17 | 0x1f => self.unknown(),
+            0x07 | 0x09 | 0x12 | 0x16 | 0x19 | 0x01 | 0x02 | 0x04 | 0x05 | 0x06 | 0x0b | 0x0e
+            | 0x10 | 0x14 | 0x15 | 0x17 | 0x1f => self.unknown(),
             // Ctrl+J is a newline in the prompt.
             b'\n' => self.newline(),
             0x20..=0x7e | 0xc0..=0xff => {
@@ -314,6 +374,8 @@ impl Unsent {
     fn add(&mut self, c: u8) {
         if self.line.len() < MAX_LINE {
             self.line.push(c);
+        } else {
+            self.over = Some(c);
         }
     }
 
@@ -344,7 +406,7 @@ impl Unsent {
             b'c' if !matches!(first, Some(b'?' | b'>')) => self.unknown(),
             b'u' => match p {
                 b"13" | b"13;1" => self.enter_key(),
-                b"99;5" => self.reset(),
+                b"99;5" => self.clear(),
                 // Kitty Esc (Claude Code turns the protocol on): a key that types nothing, like
                 // a bare ESC
                 b"27" | b"27;1" => self.key(),
@@ -435,6 +497,20 @@ fn kitty_ctrl(p: &[u8]) -> Option<u8> {
         .ok()?;
     let byte = code & 0x1f;
     (code.is_ascii_lowercase() && !matches!(byte, b'\n' | b'\r')).then_some(byte)
+}
+
+/// Whether the last word looks like an open completion: `@file`, or `:` and two more letters (an
+/// emoji name).
+fn ends_in_completion(line: &[u8]) -> bool {
+    let word = line
+        .rsplit(u8::is_ascii_whitespace)
+        .next()
+        .unwrap_or_default();
+    match word {
+        [b'@', _, ..] => true,
+        [b':', name @ ..] => name.len() >= 2 && name.iter().all(u8::is_ascii_alphabetic),
+        _ => false,
+    }
 }
 
 /// Whether a line's known bytes start like `/loop` or `/schedule`: the first word is at least
@@ -543,6 +619,44 @@ mod tests {
             (b"\x1b[Z", true),
         ];
         raw.into_iter().map(|(b, w)| (b.to_vec(), w)).collect()
+    }
+
+    /// An Enter that sends nothing must leave the draft pending, or a freeze loses it.
+    #[test]
+    fn a_draft_the_agent_still_holds_stays_pending() {
+        let long = [&[b'a'; 300][..], b"\\\r"].concat();
+        let cut = [&[b'a'; 300][..], b"\x15"].concat();
+        let cases: Vec<(&[u8], bool)> = vec![
+            // `\` + Enter past the recorded bytes is still a line break
+            (&long, true),
+            (&cut, true),
+            // Ctrl+G and Ctrl+X Ctrl+E open an editor whose text lands in the prompt
+            (b"\x07", true),
+            (b"\x1b[103;5u", true),
+            // Ctrl+S stashes a draft: it outlives the next send, not the one after
+            (b"draft\x13", true),
+            (b"draft\x13quick question\r", true),
+            (b"draft\x13quick question\rdraft\r", false),
+            (b"\x13", false),
+            // Ctrl+X Ctrl+S sends queued messages; it stashes nothing
+            (b"hi\x18\x13\r", false),
+            // Enter takes the highlighted file or emoji; the next one sends
+            (b"look at @src/ma\r", true),
+            (b"look at @src/ma\r\r", false),
+            (b"nice :hea\r", true),
+            (b"mail me@example.com\r", false),
+            (b"at 10:30\r", false),
+            (b"look at @src/main.rs now\r", false),
+        ];
+        for (input, want) in cases {
+            let mut u = Unsent::new();
+            u.feed(input);
+            assert_eq!(u.pending(), want, "{:?}", String::from_utf8_lossy(input));
+        }
+        let mut u = Unsent::new();
+        u.feed(b"draft\x13");
+        u.reset();
+        assert!(!u.pending(), "a thaw starts with an empty prompt");
     }
 
     fn split_feed(input: &[u8]) -> Unsent {

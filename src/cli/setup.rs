@@ -304,7 +304,18 @@ fn add_block(files: &[PathBuf], name: &str, mut input: Input<'_>, out: &mut dyn 
                 }
             }
         }
-        let mut data = old;
+        // the file may have been edited while the question waited
+        let mut data = match read_rc(f) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("cryopod: {shown}: {e}; nothing written");
+                return 1;
+            }
+        };
+        if has_block(&data) {
+            let _ = writeln!(out, "{shown}: already set up. Nothing changed.");
+            continue;
+        }
         if !data.is_empty() && !data.ends_with(b"\n") {
             data.push(b'\n');
         }
@@ -901,5 +912,38 @@ mod tests {
         assert!(read(&profile).starts_with("a\r\nb\r\n"), "CRLF lost");
         assert_eq!(uninstall_run(&files, &mut Vec::new()), 0);
         assert_eq!(read(&profile), "a\r\nb\r\n");
+    }
+
+    /// Edits the rc file while the question waits, then answers yes.
+    struct EditsThenYes(PathBuf);
+    impl io::Read for EditsThenYes {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+    impl BufRead for EditsThenYes {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            fs::write(&self.0, "export EDITED=1\n")?;
+            Ok(b"y\n")
+        }
+        fn consume(&mut self, _: usize) {}
+    }
+
+    #[test]
+    fn an_edit_made_while_the_question_waits_is_kept() {
+        let tmp = crate::testutil::TempDir::new();
+        let rc = tmp.path().join("rc");
+        fs::write(&rc, "export OLD=1\n").unwrap();
+        let mut typed = EditsThenYes(rc.clone());
+        let input = Input::Terminal(&mut typed);
+        assert_eq!(
+            add_block(std::slice::from_ref(&rc), "zsh", input, &mut Vec::new()),
+            0
+        );
+        let got = fs::read_to_string(&rc).unwrap();
+        assert!(
+            got.starts_with("export EDITED=1\n") && has_block(got.as_bytes()),
+            "{got}"
+        );
     }
 }

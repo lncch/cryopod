@@ -600,6 +600,17 @@ fn crush_finds_the_new_session_in_its_project() {
     assert_eq!(crush().find(&p).unwrap().unwrap().sid, U1);
 }
 
+/// `--clean` keeps its chat in a temporary dir that crush deletes on exit, so a session in the
+/// project's store is another run's.
+#[test]
+fn crush_clean_is_never_found() {
+    let root = TempDir::new();
+    let proj = crush_db(&root, &[(U2, None, 3, 9, 2)]);
+    let mut p = crush_pod(&proj);
+    p.args = vec!["--clean".into()];
+    assert!(crush().find(&p).unwrap().is_none());
+}
+
 #[test]
 fn crush_refuses_to_guess() {
     let root = TempDir::new();

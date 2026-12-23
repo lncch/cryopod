@@ -910,6 +910,32 @@ fn keys_typed_while_a_freeze_waits_thaw_with_them() {
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
 
+/// Terminal reports (focus, color scheme, cursor) that come in while a freeze waits are not
+/// keys: the exit must leave the pod frozen.
+#[test]
+fn reports_while_a_freeze_waits_do_not_thaw() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    cmd.env("FAKE_TERM_DELAY", "3s")
+        .env("CRYOPOD_TERM_WAIT", "2s");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("did not exit within 2 s"), "freeze: {out}");
+    pty.master
+        .try_clone()
+        .unwrap()
+        .write_all(b"\x1b[O\x1b[I\x1b[?997;1n\x1b[12;40R")
+        .unwrap();
+    pty.wait_for("Press any key to thaw");
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(starts(&s), 1, "a report thawed the pod");
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    wait_exit(&mut child);
+}
+
 /// Keys queued at a thaw go out once the agent is ready even while more keys keep coming (a
 /// held key repeats every ~30 ms). They used to wait until the typing paused for 50 ms.
 #[test]

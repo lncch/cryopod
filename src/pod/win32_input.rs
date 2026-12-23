@@ -20,7 +20,7 @@ pub(super) fn to_legacy(b: &[u8]) -> Vec<u8> {
     let mut high = None;
     let mut i = 0;
     while i < b.len() {
-        let Some((n, [vk, _, uc, kd, _, rc])) = report(&b[i..]) else {
+        let Some((n, [vk, _, uc, kd, state, rc])) = report(&b[i..]) else {
             flush(&mut out, &mut high);
             out.push(b[i]);
             i += 1;
@@ -32,7 +32,12 @@ pub(super) fn to_legacy(b: &[u8]) -> Vec<u8> {
         if kd == 0 {
             continue;
         }
-        if uc == 0 {
+        if uc == 13 && breaks_line(state) {
+            flush(&mut out, &mut high);
+            for _ in 0..repeat {
+                out.extend_from_slice(b"\x1b\r");
+            }
+        } else if uc == 0 {
             match no_char_key(vk) {
                 Keyed::Drop => {}
                 Keyed::Bytes(seq) => {
@@ -55,6 +60,15 @@ pub(super) fn to_legacy(b: &[u8]) -> Vec<u8> {
     }
     flush(&mut out, &mut high);
     out
+}
+
+/// Whether an Enter with this control state is Shift+Enter or Alt+Enter, which add a line to the
+/// prompt. Ctrl with Alt is `AltGr`.
+fn breaks_line(state: u32) -> bool {
+    const ALT: u32 = 0x3;
+    const CTRL: u32 = 0xc;
+    const SHIFT: u32 = 0x10;
+    state & SHIFT != 0 || (state & ALT != 0 && state & CTRL == 0)
 }
 
 /// What a key with no character sends.
@@ -257,6 +271,22 @@ mod tests {
             !typed(erased).pending(),
             "a b Backspace Backspace leaves nothing unsent"
         );
+    }
+
+    #[test]
+    fn shift_enter_and_alt_enter_keep_the_draft_pending() {
+        let a = "\x1b[65;30;97;1;0;1_";
+        // control state: 0x10 Shift, 0x2 left Alt, 0x1 right Alt, 0x9 AltGr, 0x20 Num Lock
+        for (state, want) in [
+            (0x10, true),
+            (0x2, true),
+            (0x1, true),
+            (0, false),
+            (0x20, false),
+        ] {
+            let keys = format!("{a}\x1b[13;28;13;1;{state};1_");
+            assert_eq!(typed(keys.as_bytes()).pending(), want, "state {state}");
+        }
     }
 
     #[test]
