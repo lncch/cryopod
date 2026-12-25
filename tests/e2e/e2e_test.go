@@ -114,6 +114,8 @@ func testEnv(t *testing.T, extra ...string) (string, []string) {
 	return dir, append(env, extra...)
 }
 
+// Each test has its own home, state and config folders, so tests may run side by side. The ones that check keys inside a
+// window of a few hundred milliseconds stay serial (no t.Parallel), so a busy machine cannot make them fail.
 func startPod(t *testing.T, extra ...string) *pod {
 	t.Helper()
 	dir, env := testEnv(t, extra...)
@@ -275,6 +277,7 @@ func (p *pod) waitExit(timeout time.Duration) int {
 }
 
 func TestManualFreezeThaw(t *testing.T) {
+	t.Parallel()
 	p := startPod(t)
 	if out := p.cli("freeze", p.id()); !strings.Contains(out, "used") {
 		t.Fatalf("freeze without --force should refuse with 'used': %s", out)
@@ -301,6 +304,7 @@ func TestManualFreezeThaw(t *testing.T) {
 }
 
 func TestKeyThawDeliversKey(t *testing.T) {
+	t.Parallel()
 	p := startPod(t)
 	p.freezeForce()
 	p.write("x")
@@ -341,6 +345,7 @@ func TestQuitLeavesClosed(t *testing.T) {
 }
 
 func TestAutoFreeze(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, "CRYOPOD_IDLE_MINUTES=0.02", "CRYOPOD_TICK=1s")
 	p.waitOut("Press any key to thaw", 10*time.Second)
 	if out := p.cli("list"); !strings.Contains(out, "frozen") {
@@ -349,6 +354,7 @@ func TestAutoFreeze(t *testing.T) {
 }
 
 func TestNoFreezeWithUnsent(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, "CRYOPOD_IDLE_MINUTES=0.02", "CRYOPOD_TICK=1s")
 	p.write("abc")
 	p.waitInput("abc")
@@ -365,6 +371,7 @@ func TestNoFreezeWithUnsent(t *testing.T) {
 }
 
 func TestNoFreezeWithBackgroundShell(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, "CRYOPOD_BG_SECONDS=1")
 	p.write("spawn-bg\r")
 	p.waitInput("spawn-bg\r")
@@ -375,6 +382,7 @@ func TestNoFreezeWithBackgroundShell(t *testing.T) {
 }
 
 func TestLoopPinRefuses(t *testing.T) {
+	t.Parallel()
 	p := startPod(t)
 	p.write("/loop 5m x\r")
 	p.waitInput("/loop 5m x\r")
@@ -384,6 +392,7 @@ func TestLoopPinRefuses(t *testing.T) {
 }
 
 func TestResizeReachesAgent(t *testing.T) {
+	t.Parallel()
 	p := startPod(t)
 	if err := pty.Setsize(p.ptmx, &pty.Winsize{Rows: 50, Cols: 132}); err != nil {
 		t.Fatal(err)
@@ -402,6 +411,7 @@ func TestResizeReachesAgent(t *testing.T) {
 }
 
 func TestHangupCleansUp(t *testing.T) {
+	t.Parallel()
 	p := startPod(t)
 	agent := int(p.starts()[0]["pid"].(float64))
 	p.cmd.Process.Signal(syscall.SIGHUP)
@@ -412,6 +422,7 @@ func TestHangupCleansUp(t *testing.T) {
 }
 
 func TestPodNamedLikeAgent(t *testing.T) {
+	t.Parallel()
 	p := startPod(t)
 	argv, err := argv(p.cmd.Process.Pid)
 	if err != nil || len(argv) == 0 || argv[0] != "claude" {
@@ -423,6 +434,7 @@ func TestPodNamedLikeAgent(t *testing.T) {
 }
 
 func TestPassThrough(t *testing.T) {
+	t.Parallel()
 	dir, env := testEnv(t)
 	c := exec.Command(filepath.Join(root, "bin", "cryopod"), "run", "claude", "-p", "hi")
 	c.Env, c.Dir = env, dir // nil Stdin is /dev/null
@@ -439,6 +451,7 @@ func TestPassThrough(t *testing.T) {
 }
 
 func TestWakeOnFocus(t *testing.T) {
+	t.Parallel()
 	cfg := t.TempDir()
 	os.MkdirAll(filepath.Join(cfg, "cryopod"), 0o700)
 	os.WriteFile(filepath.Join(cfg, "cryopod", "config.toml"), []byte("wake_on_focus = true\n"), 0o600)
