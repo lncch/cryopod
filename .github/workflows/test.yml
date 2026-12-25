@@ -3,13 +3,31 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+# A newer push to the same pull request stops the older run. Runs on main always finish.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
   CARGO_TERM_COLOR: never
 jobs:
-  test:
+  lint:
     strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins the version; rustup installs it on the first cargo call.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+
+  unit:
+    strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -25,24 +43,38 @@ jobs:
       - name: Install lsof (plain-tabs golden)
         if: runner.os == 'Linux'
         run: command -v lsof >/dev/null || sudo apt-get install -y lsof
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      - run: cargo build --release
+
+  # One job per binary under test. Releases ship static musl binaries (goreleaser), so that build is tested too, not only gnu.
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-gnu, os: ubuntu-latest }
+          - { name: linux-musl, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { name: macos, os: macos-latest }
+    name: e2e (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # Go builds the fake agents and runs the e2e harness (tests/e2e has its own go.mod).
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tests/e2e/go.mod
+          cache-dependency-path: tests/e2e/go.sum
+      # rust-toolchain.toml pins the version; rustup installs it on the first cargo call.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Install lsof (plain-tabs golden)
+        if: runner.os == 'Linux'
+        run: command -v lsof >/dev/null || sudo apt-get install -y lsof
+      - name: Install the musl toolchain
+        if: matrix.target
+        run: |
+          command -v musl-gcc >/dev/null || sudo apt-get install -y musl-tools
+          rustup target add ${{ matrix.target }}
+      - run: cargo build --release ${{ matrix.target && format('--target {0}', matrix.target) }}
       - run: go test -count=1 ./...
         working-directory: tests/e2e
         env:
-          CRYOPOD_BIN: ${{ github.workspace }}/target/release/cryopod
-      # Releases ship static musl binaries (goreleaser), so test that build too, not only gnu.
-      - name: Build the static musl binary (as released)
-        if: runner.os == 'Linux'
-        run: |
-          command -v musl-gcc >/dev/null || sudo apt-get install -y musl-tools
-          rustup target add x86_64-unknown-linux-musl
-          cargo build --release --target x86_64-unknown-linux-musl
-      - name: e2e against the musl binary
-        if: runner.os == 'Linux'
-        run: go test -count=1 ./...
-        working-directory: tests/e2e
-        env:
-          CRYOPOD_BIN: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/cryopod
+          CRYOPOD_BIN: ${{ github.workspace }}/target/${{ matrix.target && format('{0}/', matrix.target) }}release/cryopod
