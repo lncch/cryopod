@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cryopod: sleeping tabs for terminal coding agents</title>
+<meta name="description" content="cryopod stops idle Claude Code, Codex and other terminal coding agents to free their memory. Press any key and the same chat comes back.">
+<style>
+:root {
+  --bg: #111113;
+  --surface: #18181b;
+  --term: #0c0c0e;
+  --line: rgba(255, 255, 255, .08);
+  --text: #ececef;
+  --text2: #a1a1aa;
+  --dot: #3f3f46;
+  --accent: #9cc7ff;
+  --sans: -apple-system, system-ui, sans-serif;
+  --mono: "SF Mono", Menlo, ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 880px; margin: 0 auto; padding: 0 24px; }
+a { color: var(--text2); text-decoration: none; transition: color .15s; }
+a:hover { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.top { display: flex; justify-content: space-between; align-items: center; padding: 24px 0; }
+.wordmark { font-weight: 500; font-size: 18px; }
+
+.hero { padding-top: 64px; }
+h1 { font-size: 40px; line-height: 1.15; font-weight: 600; letter-spacing: -.02em; margin: 0 0 16px; }
+.lede { color: var(--text2); font-size: 18px; max-width: 640px; margin: 0 0 32px; }
+.install {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  max-width: 480px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 8px 8px 16px;
+}
+.install code { font-family: var(--mono); font-size: 15px; color: var(--text); }
+
+.btn {
+  font: inherit; font-size: 14px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px; cursor: pointer;
+  transition: background-color .15s;
+}
+.btn:hover { background: #222226; }
+
+.block { margin-top: 96px; }
+.caption { color: var(--text2); font-size: 14px; margin: 0 0 16px; }
+
+.term {
+  width: 760px; max-width: 100%; height: 440px; display: flex; flex-direction: column;
+  background: var(--term); border: 1px solid var(--line); border-radius: 12px;
+  overflow: hidden; cursor: text;
+}
+.bar {
+  flex: none; height: 32px; display: flex; align-items: center; gap: 8px;
+  padding: 0 14px; border-bottom: 1px solid var(--line);
+}
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dot); }
+.status {
+  flex: none; display: flex; justify-content: space-between; padding: 10px 16px;
+  font-family: var(--mono); font-size: 13px; color: var(--text2); border-bottom: 1px solid var(--line);
+}
+.accent { color: var(--accent); }
+.screen {
+  flex: 1; min-height: 0; overflow: auto; padding: 16px;
+  font-family: var(--mono); font-size: 14px; line-height: 1.6;
+}
+.msg { margin: 0 0 14px; white-space: pre-wrap; }
+.frozen { margin: 0; font: inherit; white-space: pre-wrap; }
+.frozen.dim { color: var(--text2); }
+.press-wrap { margin-top: 12px; }
+.press-key { display: none; }
+.inrow {
+  flex: none; display: flex; align-items: center; padding: 10px 16px;
+  border-top: 1px solid var(--line); font-family: var(--mono); font-size: 14px;
+}
+.inrow[hidden] { display: none; }
+.inrow .p { white-space: pre; color: var(--text2); }
+.inrow input {
+  flex: 1; min-width: 0; margin: 0; padding: 0; border: 0; background: transparent;
+  font: inherit; color: var(--text); caret-color: var(--text);
+}
+/* a terminal has no input box: show focus as a brighter line above the prompt */
+.inrow input:focus-visible { outline: none; }
+.inrow:focus-within { border-top-color: rgba(255,255,255,.24); }
+
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.out {
+  margin: 12px 0 0; min-height: 48px; font-family: var(--mono); font-size: 13px;
+  line-height: 1.6; color: var(--text2); white-space: pre;
+}
+.hint { margin: 12px 0 0; font-size: 14px; color: var(--text2); }
+
+h2 { font-size: 22px; font-weight: 500; line-height: 1.3; margin: 0 0 20px; }
+table { width: 100%; max-width: 560px; border-collapse: collapse; }
+td { padding: 12px 0; border-bottom: 1px solid var(--line); }
+td + td { text-align: right; color: var(--text2); }
+
+.cmds {
+  margin: 0; padding: 16px 20px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; font-family: var(--mono); font-size: 14px; line-height: 2;
+  color: var(--text); overflow-x: auto; white-space: pre;
+}
+.cmds .c { color: var(--text2); }
+.note { margin: 16px 0 0; font-size: 15px; color: var(--text2); }
+
+.foot {
+  margin-top: 96px; padding: 24px 0; border-top: 1px solid var(--line);
+  display: flex; justify-content: space-between; font-size: 14px; color: var(--text2);
+}
+
+@media (max-width: 639px) {
+  .wrap { padding: 0 20px; }
+  .hero { padding-top: 48px; }
+  h1 { font-size: 32px; }
+  .term { width: 100%; height: 380px; }
+  .press-key.on { display: inline-block; }
+}
+@media (prefers-reduced-motion: reduce) {
+  a, .btn { transition: none; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <span class="wordmark">cryopod</span>
+    <a href="https://github.com/lncch/cryopod">GitHub</a>
+  </header>
+
+  <section class="hero">
+    <h1>Sleeping tabs for terminal coding agents</h1>
+    <p class="lede">cryopod stops idle Claude Code, Codex and other agents to free their memory. Press any key and the same chat comes back.</p>
+    <div class="install">
+      <code>brew install lncch/tap/cryopod</code>
+      <button type="button" class="btn" id="copy">Copy</button>
+    </div>
+  </section>
+
+  <section class="block" aria-label="Demo">
+    <p class="caption">A simulation in your browser. The real thing runs in your terminal.</p>
+    <div class="term" id="term" role="region" aria-label="Simulated Claude Code terminal">
+      <div class="bar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+      <div class="status"><span>claude · acme-api</span><span id="mem">503 MB</span></div>
+      <div class="screen" id="screen">
+        <div id="chat"></div>
+        <pre class="frozen" id="frozen" hidden></pre>
+        <div class="press-wrap"><button type="button" class="btn press-key" id="pressKey">Press a key</button></div>
+      </div>
+      <form class="inrow" id="inrow" autocomplete="off">
+        <span class="p">&gt; </span>
+        <input id="msg" type="text" aria-label="Message to Claude" spellcheck="false" autocomplete="off">
+      </form>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn" id="freezeBtn">Run cryopod freeze</button>
+      <button type="button" class="btn" id="resetBtn">Reset</button>
+    </div>
+    <pre class="out" id="out" role="status"></pre>
+    <p class="hint">Try: freeze it, press a key, then ask “what was the code word?”. Or type something without sending and freeze.</p>
+  </section>
+
+  <section class="block">
+    <h2>When it won't freeze</h2>
+    <table>
+      <tr><td>Agent is working</td><td>skips</td></tr>
+      <tr><td>Permission prompt open</td><td>skips</td></tr>
+      <tr><td>Text typed but not sent</td><td>skips</td></tr>
+      <tr><td>Background command running</td><td>skips</td></tr>
+      <tr><td>Session id unclear</td><td>skips</td></tr>
+      <tr><td>Idle at an empty prompt</td><td class="accent">freezes</td></tr>
+    </table>
+  </section>
+
+  <section class="block">
+    <h2>Try it</h2>
+    <pre class="cmds"><span>brew install lncch/tap/cryopod</span>   <span class="c"># install with Homebrew</span>
+<span>cryopod audit</span>                    <span class="c"># list running agents and their memory</span>
+<span>cryopod setup</span>                    <span class="c"># make claude run inside cryopod</span></pre>
+    <p class="note">Works with Claude Code, Codex, Gemini CLI, opencode and 13 more. macOS, Linux and Windows (preview). Free and open source (MIT).</p>
+  </section>
+
+  <footer class="foot">
+    <span>cryopod · MIT</span>
+    <a href="https://github.com/lncch/cryopod">GitHub</a>
+  </footer>
+
+</div>
+
+<script>
+(function () {
+  var DEMO_TITLE = document.title;
+  var MODS = ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'AltGraph', 'Fn', 'OS'];
+  var $ = function (id) { return document.getElementById(id); };
+  var screen = $('screen'), chat = $('chat'), frozenEl = $('frozen'), pressBtn = $('pressKey');
+  var inrow = $('inrow'), input = $('msg'), mem = $('mem'), out = $('out'), term = $('term');
+
+  var state, busy, msgs, frozenAt, replyTimer, thawTimer;
+
+  function startChat() {
+    return [
+      { r: 'u', t: 'Remember the code word: walrus. Reply with only the word: ok' },
+      { r: 'a', t: 'ok' }
+    ];
+  }
+
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+
+  function stamp() {
+    var d = new Date();
+    return d.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function frozenText() {
+    if (state === 'closed') return '   Pod closed. Run claude again to start.';
+    if (state === 'thawing') return 'resuming: claude --resume 7ded176c-…';
+    return [
+      '   ❄  acme-api   (claude)',
+      '',
+      '   Frozen at ' + frozenAt + ' to free memory (about 450 MB).',
+      '   Nothing is lost. The whole conversation is saved.',
+      '',
+      '   Press any key to thaw it.   (q: stay closed)'
+    ].join('\n');
+  }
+
+  function render() {
+    var awake = state === 'awake';
+    chat.hidden = !awake;
+    inrow.hidden = !awake;
+    frozenEl.hidden = awake;
+    pressBtn.classList.toggle('on', state === 'frozen');
+    mem.textContent = awake ? '503 MB' : '0 MB';
+    mem.classList.toggle('accent', !awake);
+    document.title = awake ? DEMO_TITLE : '❄ acme-api';
+    if (awake) {
+      chat.replaceChildren.apply(chat, msgs.map(function (m) {
+        var div = document.createElement('div');
+        div.className = 'msg';
+        var prefix = document.createElement('span');
+        prefix.className = 'p';
+        prefix.textContent = m.r === 'u' ? '> ' : '● ';
+        div.appendChild(prefix);
+        div.appendChild(document.createTextNode(m.t));
+        return div;
+      }));
+    }
+    frozenEl.textContent = frozenText();
+    frozenEl.classList.toggle('dim', state === 'thawing');
+    screen.scrollTop = screen.scrollHeight;
+  }
+
+  function send() {
+    var text = input.value.trim();
+    if (!text || busy || state !== 'awake') return;
+    msgs.push({ r: 'u', t: text });
+    input.value = '';
+    busy = true;
+    render();
+    replyTimer = setTimeout(function () {
+      busy = false;
+      msgs.push({ r: 'a', t: /word/i.test(text) ? 'walrus' : '(this is a demo, the real Claude would answer here)' });
+      render();
+    }, 600);
+  }
+
+  function freeze() {
+    if (state !== 'awake') return;
+    if (input.value.trim()) {
+      out.textContent = '$ cryopod freeze 70372\n  70372: skipped, unsent typed text';
+      return;
+    }
+    if (busy) {
+      out.textContent = '$ cryopod freeze 70372\n  70372: skipped, agent is working';
+      return;
+    }
+    state = 'frozen';
+    frozenAt = stamp();
+    out.textContent = '$ cryopod freeze 70372\n  70372: frozen, freed about 450 MB';
+    render();
+  }
+
+  function thaw() {
+    if (state !== 'frozen') return;
+    state = 'thawing';
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    render();
+    thawTimer = setTimeout(function () {
+      state = 'awake';
+      out.textContent = '  thawed, same chat';
+      render();
+    }, 700);
+  }
+
+  function reset() {
+    clearTimeout(replyTimer);
+    clearTimeout(thawTimer);
+    msgs = startChat();
+    busy = false;
+    state = 'awake';
+    input.value = '';
+    out.textContent = '';
+    render();
+  }
+
+  $('copy').addEventListener('click', function () {
+    var btn = this;
+    navigator.clipboard.writeText('brew install lncch/tap/cryopod').then(function () {
+      btn.textContent = 'Copied';
+      setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
+    }).catch(function () {});
+  });
+
+  $('freezeBtn').addEventListener('click', freeze);
+  $('resetBtn').addEventListener('click', reset);
+  inrow.addEventListener('submit', function (e) { e.preventDefault(); send(); });
+
+  term.addEventListener('click', function () {
+    if (state === 'frozen') thaw();
+    else if (state === 'awake') input.focus();
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (state !== 'frozen' || e.key === 'Tab' || e.metaKey || e.ctrlKey || e.altKey || MODS.indexOf(e.key) !== -1) return;
+    if (e.key === 'q' || e.key === 'Q') {
+      state = 'closed';
+      render();
+    } else {
+      thaw();
+    }
+  });
+
+  msgs = startChat();
+  state = 'awake';
+  busy = false;
+  frozenAt = '';
+  render();
+})();
+</script>
+</body>
+</html>

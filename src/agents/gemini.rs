@@ -12,7 +12,8 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::{
-    born_after, is_uuid, list, null_as_default, pick, Agent, Base, FindError, Info, PodView,
+    born_after, has_flag, is_uuid, list, named, null_as_default, pick, Agent, Base, FindError,
+    Info, Named, PodView,
 };
 use crate::help::{self, Positionals};
 
@@ -110,28 +111,18 @@ impl Agent for Gemini {
     }
 
     fn recorded_id(&self, args: &[String]) -> Option<String> {
-        for (i, a) in args.iter().enumerate() {
-            let (name, val) = a.split_once('=').unwrap_or((a, ""));
-            if matches!(name, "-r" | "--resume" | "--session-id") {
-                let val = if val.is_empty() {
-                    args.get(i + 1).map_or("", String::as_str)
-                } else {
-                    val
-                };
-                if is_uuid(val) {
-                    return Some(val.to_owned());
-                }
-            }
+        if has_flag(args, &["--session-file"]) {
+            return None;
         }
-        None
+        match named(args, &["-r", "--resume", "--session-id"]) {
+            Named::Id(v) if is_uuid(v) => Some(v.to_owned()),
+            _ => None,
+        }
     }
 
     /// `--resume latest`, `-r 1` or `--session-file` name no session id.
     fn resumes_unnamed(&self, args: &[String]) -> bool {
-        let resumes = args.iter().any(|a| {
-            let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
-            matches!(name, "-r" | "--resume" | "--session-file")
-        });
+        let resumes = has_flag(args, &["-r", "--resume", "--session-id", "--session-file"]);
         resumes && self.recorded_id(args).is_none()
     }
 

@@ -1709,3 +1709,42 @@ fn keys_typed_during_a_fast_freeze_do_not_open_a_new_chat_when_the_chat_was_dele
     kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
     assert_eq!(wait_exit(&mut child).code(), Some(143));
 }
+
+/// Thawing a frozen pod must clear its stale pre-freeze `idle_since`, so `list` does not
+/// immediately report the freshly thawed pod as `can freeze` before the next tick runs.
+#[test]
+fn thaw_clears_stale_idle_since_in_pod_file() {
+    let s = Scratch::new();
+    let pty = Pty::new();
+    let mut cmd = s.cmd(&["run", "claude"]);
+    // long tick so no background tick overwrites the thawed pod file before we inspect it
+    cmd.env("CRYOPOD_TICK", "30s");
+    let mut child = pty.spawn(cmd);
+    pty.wait_for("READY");
+    let id = pod_id(&s, &child);
+    let out = cli(&s, &["freeze", &id, "--force"]);
+    assert!(out.contains("frozen"), "freeze: {out}");
+    pty.wait_for("Frozen at");
+    let frozen_pod = pod_file(&s, &id);
+    assert_ne!(
+        frozen_pod["idle_since"].as_str(),
+        Some("0001-01-01T00:00:00Z"),
+        "frozen pod had idle_since from evaluation: {frozen_pod}"
+    );
+    let out = cli(&s, &["thaw", &id]);
+    assert!(out.contains("thawed"), "thaw: {out}");
+    let thawed_pod = pod_file(&s, &id);
+    assert_eq!(
+        thawed_pod["idle_since"].as_str(),
+        Some("0001-01-01T00:00:00Z"),
+        "thaw must clear stale idle_since: {thawed_pod}"
+    );
+    let listed = cli(&s, &["list"]);
+    let row = listed.lines().nth(1).unwrap_or_default();
+    assert!(
+        row.contains("awake") && !row.contains("can freeze"),
+        "freshly thawed pod must show awake, not can freeze: {listed}"
+    );
+    kill(Pid::from_raw(pid_of(&child)), Signal::SIGTERM).unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(143));
+}

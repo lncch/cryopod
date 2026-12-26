@@ -1429,6 +1429,16 @@ fn unnamed_resumes_are_recognized() {
     assert!(gemini.resumes_unnamed(&strings(&["-r", "1"])));
     assert!(gemini.resumes_unnamed(&strings(&["--resume=latest"])));
     assert!(gemini.resumes_unnamed(&strings(&["--session-file", "x.json"])));
+    assert!(gemini.resumes_unnamed(&strings(&["--resume=", UUID])));
+    assert!(gemini.resumes_unnamed(&strings(&[
+        "--resume",
+        UUID,
+        "--resume",
+        "223e4567-e89b-12d3-a456-426614174000"
+    ])));
+    assert!(gemini.resumes_unnamed(&strings(&["--session-id", UUID, "--resume", "latest"])));
+    assert!(gemini.resumes_unnamed(&strings(&["--resume", UUID, "--session-file", "x.json"])));
+    assert!(!gemini.resumes_unnamed(&strings(&["--", "--resume", "latest"])));
     assert!(!gemini.resumes_unnamed(&strings(&["--resume", UUID])));
     assert!(!gemini.resumes_unnamed(&strings(&[])));
     let o = OpenCode::new(Path::new("opencode"), Path::new(""));

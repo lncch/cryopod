@@ -406,6 +406,7 @@ impl Loop {
         self.prompt_since = None;
         self.p.sid.clear();
         self.p.frozen_at = None;
+        self.p.idle_since = None;
         self.p.resume.clear();
         self.p.why_awake.clear();
         self.p.mb = 0;
@@ -768,6 +769,9 @@ impl Loop {
         // or the queued keys would wait the whole READY_MAX
         let now = SystemTime::now();
         if let Err(e) = self.start(&args, self.agent.thaw_env()) {
+            if self.set.cfg.wake_on_focus {
+                self.sinks.screen.focus_on();
+            }
             self.sinks.screen.print(&format!(
                 "\r\n   Could not start {}: {e}\r\n   Press any key to try again.   (q: stay closed)\r\n\r\n   ",
                 self.set.name

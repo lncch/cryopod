@@ -12,7 +12,14 @@ use crate::pod::safety::ago;
 use crate::state::{self, Pod};
 
 pub(super) fn list(args: &[String]) -> i32 {
-    let as_json = args.first().is_some_and(|a| a == "--json");
+    let as_json = match args {
+        [] => false,
+        [a] if a == "--json" => true,
+        _ => {
+            eprintln!("usage: cryopod list [--json]");
+            return 2;
+        }
+    };
     let pods = match state::list() {
         Ok(p) => p,
         Err(e) => {
@@ -154,5 +161,12 @@ mod tests {
         assert!(render(&[p], now).contains(
             "      9  claude   awake        42 MB            ?  t   (unsent typed text)\n"
         ));
+    }
+
+    #[test]
+    fn list_rejects_unknown_flags() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(list(&args(&["--bogus"])), 2, "unknown flag");
+        assert_eq!(list(&args(&["--json", "--extra"])), 2, "extra arg");
     }
 }

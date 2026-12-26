@@ -117,9 +117,7 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 fn has_block(s: &[u8]) -> bool {
     let start = START_MARKER.as_bytes();
-    s.ends_with(start)
-        || s.windows(start.len() + 1)
-            .any(|w| w.starts_with(start) && w[start.len()] == b'\n')
+    s.split(|&c| c == b'\n').any(|l| trim_eol(l) == start)
 }
 
 /// Writes atomically to the real file behind a symlink. Unix keeps the file's mode.
@@ -912,6 +910,19 @@ mod tests {
         assert!(read(&profile).starts_with("a\r\nb\r\n"), "CRLF lost");
         assert_eq!(uninstall_run(&files, &mut Vec::new()), 0);
         assert_eq!(read(&profile), "a\r\nb\r\n");
+
+        // CRLF inside the marker block itself (e.g. edited on Windows)
+        let crlf_block = format!("a\r\n{START_MARKER}\r\nline\r\n{END_MARKER}\r\nb\r\n");
+        fs::write(&profile, &crlf_block).expect("write");
+        let mut out = Vec::new();
+        assert_eq!(add_block(&files, "powershell", Input::Yes, &mut out), 0);
+        assert!(
+            String::from_utf8_lossy(&out).contains("already set up"),
+            "CRLF block not seen: {out:?}"
+        );
+        assert_eq!(read(&profile), crlf_block, "CRLF block duplicated");
+        assert_eq!(uninstall_run(&files, &mut Vec::new()), 0);
+        assert_eq!(read(&profile), "a\r\nb\r\n", "CRLF block not removed");
     }
 
     /// Edits the rc file while the question waits, then answers yes.

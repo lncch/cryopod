@@ -115,6 +115,7 @@ impl Unsent {
         self.line_dirty = false;
         self.line.clear();
         self.over = None;
+        self.prev = 0;
         self.state = State::Ground;
         self.params.clear();
         self.skip = 0;
@@ -160,6 +161,7 @@ impl Unsent {
         self.gate = self.gate.saturating_add(1);
         self.dirty = true;
         self.line_dirty = true;
+        self.prev = 0;
     }
 
     /// Every Enter key, raw or as a Kitty or modifyOtherKeys sequence: it may send a prompt
@@ -205,9 +207,10 @@ impl Unsent {
         } else {
             String::from_utf8_lossy(&self.line).into_owned()
         };
+        let had_text = self.count > 0 || self.dirty;
         self.sent.push(line);
         self.clear();
-        if std::mem::replace(&mut self.stash, Stash::Empty) == Stash::Held {
+        if had_text && std::mem::replace(&mut self.stash, Stash::Empty) == Stash::Held {
             // the agent puts the stashed draft back after a send
             self.dirty = true;
             self.line_dirty = true;
@@ -222,8 +225,15 @@ impl Unsent {
 
     fn backspace(&mut self) {
         self.count = self.count.saturating_sub(1);
-        // the byte before it was not recorded
-        self.over = self.over.map(|_| 0);
+        if self.over.is_some() {
+            // the byte before it was not recorded; keep the prefix in `line` intact
+            self.over = Some(0);
+            if self.count == 0 && !self.dirty {
+                self.over = None;
+                self.line.clear();
+            }
+            return;
+        }
         let n = self.line.len();
         // Drop the last UTF-8 character; bytes that are not one are dropped singly.
         let size = (1..=n.min(4))
@@ -286,11 +296,13 @@ impl Unsent {
             // (Esc then Enter with nothing between parses the same; it stays pending, the safe side.)
             b'\r' => {
                 self.state = State::Ground;
+                self.prev = 0;
                 self.newline();
             }
             0x1b => {}
             _ => {
                 self.state = State::Ground;
+                self.prev = 0;
                 if (0x20..0x7f).contains(&c) {
                     // Esc then a typed key, or Alt+key.
                     self.dirty = true;
@@ -321,6 +333,12 @@ impl Unsent {
     }
 
     fn ground(&mut self, c: u8) {
+        // ESC starts a sequence (a reply, a Kitty key, or bare Esc); do not overwrite `prev`
+        // until the sequence turns out to be a key.
+        if c == 0x1b {
+            self.state = State::Esc;
+            return;
+        }
         let after_ctrl_x = std::mem::replace(&mut self.prev, c) == 0x18;
         match c {
             b'\r' => return self.enter_key(),
@@ -329,11 +347,8 @@ impl Unsent {
             _ => {}
         }
         // outside an escape sequence every byte is a key (replies all start with ESC)
-        if c != 0x1b {
-            self.key();
-        }
+        self.key();
         match c {
-            0x1b => self.state = State::Esc,
             0x03 => self.clear(),
             // Ctrl+S puts the draft aside, or back into an empty prompt. After Ctrl+X it is
             // another command.
@@ -372,7 +387,7 @@ impl Unsent {
     }
 
     fn add(&mut self, c: u8) {
-        if self.line.len() < MAX_LINE {
+        if self.over.is_none() && self.line.len() < MAX_LINE {
             self.line.push(c);
         } else {
             self.over = Some(c);
@@ -409,7 +424,10 @@ impl Unsent {
                 b"99;5" => self.clear(),
                 // Kitty Esc (Claude Code turns the protocol on): a key that types nothing, like
                 // a bare ESC
-                b"27" | b"27;1" => self.key(),
+                b"27" | b"27;1" => {
+                    self.prev = 0;
+                    self.key();
+                }
                 _ if first == Some(b'?') => {}
                 _ => match kitty_ctrl(p) {
                     Some(byte) => self.ground(byte),
@@ -625,21 +643,28 @@ mod tests {
     #[test]
     fn a_draft_the_agent_still_holds_stays_pending() {
         let long = [&[b'a'; 300][..], b"\\\r"].concat();
+        let long_bs = [&[b'a'; 257][..], b"\x7f\\\r"].concat();
         let cut = [&[b'a'; 300][..], b"\x15"].concat();
         let cases: Vec<(&[u8], bool)> = vec![
-            // `\` + Enter past the recorded bytes is still a line break
+            // `\` + Enter past the recorded bytes is still a line break, even after a backspace
             (&long, true),
+            (&long_bs, true),
             (&cut, true),
             // Ctrl+G and Ctrl+X Ctrl+E open an editor whose text lands in the prompt
             (b"\x07", true),
             (b"\x1b[103;5u", true),
-            // Ctrl+S stashes a draft: it outlives the next send, not the one after
+            // Ctrl+S stashes a draft: it outlives empty Enters and the next send, not the one after
             (b"draft\x13", true),
+            (b"draft\x13\r\r", true),
             (b"draft\x13quick question\r", true),
             (b"draft\x13quick question\rdraft\r", false),
             (b"\x13", false),
-            // Ctrl+X Ctrl+S sends queued messages; it stashes nothing
+            // Ctrl+X Ctrl+S sends queued messages; it stashes nothing (legacy and Kitty, with release)
             (b"hi\x18\x13\r", false),
+            (b"hi\x1b[120;5u\x1b[115;5u\r", false),
+            (b"hi\x1b[120;5u\x1b[120;5:3u\x1b[115;5u\r", false),
+            // Esc between Ctrl+X and Ctrl+S cancels the two-key chord, so Ctrl+S stashes
+            (b"hi\x18\x1b[27u\x13\r", true),
             // Enter takes the highlighted file or emoji; the next one sends
             (b"look at @src/ma\r", true),
             (b"look at @src/ma\r\r", false),
