@@ -229,7 +229,10 @@ impl Table {
     /// Shells under `pid` older than `min`; a background command may still run in one.
     pub(crate) fn busy_shells(&self, pid: i32, min: Duration) -> Vec<i32> {
         self.matching(pid, |p| {
-            SHELLS.contains(&p.comm.as_str()) && p.elapsed > min && !p.args.contains("statusline")
+            SHELLS.contains(&p.comm.as_str())
+                && p.elapsed > min
+                && !p.args.contains("statusline")
+                && !p.args.contains("fsmonitor--daemon")
         })
     }
 
@@ -263,6 +266,27 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_fsmonitor_daemon_wrapper_is_not_a_busy_shell() {
+        let row = |pid, ppid, comm: &str, args: &str| Proc {
+            pid,
+            ppid,
+            uid: 0,
+            rss_kb: 0,
+            elapsed: Duration::from_secs(600),
+            comm: comm.to_owned(),
+            args: args.to_owned(),
+        };
+        let wrapper = "/bin/sh -c exec 3<&0; \"$@\" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh /opt/homebrew/bin/git fsmonitor--daemon run";
+        let t = Table(HashMap::from([
+            (1, row(1, 0, "claude", "claude")),
+            (2, row(2, 1, "sh", wrapper)),
+            (3, row(3, 2, "sh", wrapper)),
+            (4, row(4, 1, "sh", "/bin/sh -c npm run dev")),
+        ]));
+        assert_eq!(t.busy_shells(1, Duration::from_secs(5)), [4]);
+    }
 
     #[test]
     fn a_powershell_command_counts_as_a_busy_shell() {
